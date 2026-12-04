@@ -240,28 +240,30 @@ describe('unit-relate-stockfix', function() {
             const dir = `${TMP}/ledger${++seq}`
             fs.mkdirSync(dir, { recursive: true })
             const f = `${dir}/stock-fix.jsonl`
+            // since 須帶時差(抓取套件 1.0.72 起)——帳列時刻用實際寫法
+            const [t1, t2, t3, t4] = [1, 2, 3, 4].map((d) => `2026-10-0${d}T00:00:00+08:00`)
             const L = [
-                { at: 't1', object: 'edge', id: 'e1', stds: ['RS3'], changes: [], before: { edge: { id: 'e1' } } },
-                { at: 't1', object: 'edge-review', id: 'e2', stds: ['RS2'], before: {}, hold: 'edge:e2:RS6' },
-                { at: 't1', object: 'hold', id: 'edge:e3:RS3', stds: ['RS3'], before: {}, hold: 'edge:e3:RS3' },
-                { at: 't1', object: 'note', id: 'n1', stds: ['SS3'], before: {} },
-                { at: 't1', object: 'hold', id: 'note:n2:SS2', stds: ['SS2'], before: {}, hold: 'note:n2:SS2' },
-                { at: 't1', object: 'core', id: 'k1', stds: ['ES3'], before: {} },
-                { at: 't1', object: 'doc', id: 'd1', stds: ['CS10'], before: {} },
-                { at: 't2', object: 'edge', id: 'e4', stds: ['RS3'], changes: [], before: { edge: { id: 'e4' } } },
-                { at: 't3', object: 'edge', id: 'e5', stds: ['RS3'], changes: [], before: { edge: { id: 'e5' } } },
-                { at: 't4', rollbackOf: 't3', object: 'edge', id: 'e5' },
+                { at: t1, object: 'edge', id: 'e1', stds: ['RS3'], changes: [], before: { edge: { id: 'e1' } } },
+                { at: t1, object: 'edge-review', id: 'e2', stds: ['RS2'], before: {}, hold: 'edge:e2:RS6' },
+                { at: t1, object: 'hold', id: 'edge:e3:RS3', stds: ['RS3'], before: {}, hold: 'edge:e3:RS3' },
+                { at: t1, object: 'note', id: 'n1', stds: ['SS3'], before: {} },
+                { at: t1, object: 'hold', id: 'note:n2:SS2', stds: ['SS2'], before: {}, hold: 'note:n2:SS2' },
+                { at: t1, object: 'core', id: 'k1', stds: ['ES3'], before: {} },
+                { at: t1, object: 'doc', id: 'd1', stds: ['CS10'], before: {} },
+                { at: t2, object: 'edge', id: 'e4', stds: ['RS3'], changes: [], before: { edge: { id: 'e4' } } },
+                { at: t3, object: 'edge', id: 'e5', stds: ['RS3'], changes: [], before: { edge: { id: 'e5' } } },
+                { at: t4, rollbackOf: t3, object: 'edge', id: 'e5' },
                 // 結案列:邊之待判者認、他物件之待判者略過
-                { at: 't1', object: 'hold-resolved', id: 'edge:e6:RS3', stds: ['RS3'], before: { hold: {} }, hold: 'edge:e6:RS3' },
-                { at: 't1', object: 'hold-resolved', id: 'label:x:CS12', stds: ['CS12'], before: { hold: {} }, hold: 'label:x:CS12' },
+                { at: t1, object: 'hold-resolved', id: 'edge:e6:RS3', stds: ['RS3'], before: { hold: {} }, hold: 'edge:e6:RS3' },
+                { at: t1, object: 'hold-resolved', id: 'label:x:CS12', stds: ['CS12'], before: { hold: {} }, hold: 'label:x:CS12' },
             ]
             fs.writeFileSync(f, `${L.slice(0, 3).map((x) => JSON.stringify(x)).join('\n')}\n{壞行\n${L.slice(3).map((x) => JSON.stringify(x)).join('\n')}\n`, 'utf8')
             assert.throws(() => readEdgeStockLedger(f), /有 1 行無法解析（第 4 行：/)
             assert.deepEqual(readEdgeStockLedger(f, { allowBad: true }).map((x) => `${x.object}:${x.id}`), ['edge:e1', 'edge-review:e2', 'hold:edge:e3:RS3', 'edge:e4', 'hold-resolved:edge:e6:RS3'])
             fs.writeFileSync(f, `${L.map((x) => JSON.stringify(x)).join('\n')}\n`, 'utf8')
             assert.deepEqual(readEdgeStockLedger(f).map((x) => `${x.object}:${x.id}`), ['edge:e1', 'edge-review:e2', 'hold:edge:e3:RS3', 'edge:e4', 'hold-resolved:edge:e6:RS3'])
-            assert.deepEqual(readEdgeStockLedger(f, { since: 't2' }).map((x) => x.id), ['e4'])
-            assert.deepEqual(readEdgeStockLedger(f, { at: 't1' }).map((x) => x.id), ['e1', 'e2', 'edge:e3:RS3', 'edge:e6:RS3'])
+            assert.deepEqual(readEdgeStockLedger(f, { since: t2 }).map((x) => x.id), ['e4'])
+            assert.deepEqual(readEdgeStockLedger(f, { at: t1 }).map((x) => x.id), ['e1', 'e2', 'edge:e3:RS3', 'edge:e6:RS3'])
         })
 
         it('連鎖斷言:套用後無問題;邊不在、updatedAt 被改、理由仍未合正體、檢核雜湊未換、待判不在 → 逐一列出;他模組之列略過', async () => {

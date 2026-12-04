@@ -20,7 +20,8 @@
 
 import isobj from 'wsemi/src/isobj.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
-import { mergeSettingsGroup, featureProblemsOf, seatsFrom, seatLabelsFrom, checkKeys } from './capturePackage.mjs'
+import isday from 'wsemi/src/isday.mjs'
+import { mergeSettingsGroup, featureProblemsOf, seatsFrom, seatLabelsFrom, checkKeys, msOfTimeTZ } from './capturePackage.mjs'
 import { SUMMARIZE_AI_DEFAULT, SUMMARIZE_AI_SCHEMA, PANEL_SCHEMA, panelGroupOf, panelSameProviderWarnings, panelSeatRowsOf, notesInflowProblem } from './summarizePackage.mjs'
 
 
@@ -91,8 +92,8 @@ export const RELATE_DEFAULT = {
             perRun: 0, // 每輪至多幾條(0＝只消化待判)
             pageSize: 10,
             maxTries: 3,
-            // 完成期限:ISO 日期('YYYY-MM-DD' 或含時刻;只給日期者以該日終為期限),'' 不設。給了即隨關聯段報告帶出(rs6Deadline),
-            //   供外部巡檢依近輪消化速度判「趕不上」或「已逾期仍有未核」
+            // 完成期限:ISO 日期('YYYY-MM-DD',或帶時差之時刻〔Z 或 ±hh:mm〕;只給日期者以該日終為期限),'' 不設。給了即隨關聯段報告帶出
+            //   (rs6Deadline),供外部巡檢依近輪消化速度判「趕不上」或「已逾期仍有未核」
             deadline: '',
         },
         // 衝突核對與既有邊覆核共用之判定小組;兩票之實際成交供應者須不同才成立,故三席宜取不同家族
@@ -116,10 +117,10 @@ export const RELATE_DEFAULT = {
 export const RELATE_SETTING_TYPES = Object.freeze({
     // 重評之套用閘門
     reevalApply: Object.freeze({ test: (v) => v === false || v === 'additive' || v === 'all', desc: "false｜'additive'｜'all'" }),
-    // 期限:''(不設)或 ISO 日期／時刻字串(可解析者)
+    // 期限:''(不設)、曆日 YYYY-MM-DD,或帶時差之時刻(秒或毫秒加 Z 或 ±hh:mm;抓取套件之 msOfTimeTZ)——省略偏移之時刻依讀者之主機時區解讀,拒收
     dateOrEmpty: Object.freeze({
-        test: (v) => v === '' || (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}(T\S+)?$/.test(v) && !Number.isNaN(Date.parse(v))),
-        desc: "''（不設）或 ISO 日期字串（YYYY-MM-DD 或含時刻，如 2026-12-31T23:59:59+08:00）",
+        test: (v) => v === '' || isday(v) || Number.isFinite(msOfTimeTZ(v)),
+        desc: "''（不設）或 ISO 日期字串（YYYY-MM-DD，或帶時差之時刻 YYYY-MM-DDTHH:mm:ss[.sss] 加 Z 或 ±hh:mm，如 2026-12-31T23:59:59+08:00）",
     }),
 })
 

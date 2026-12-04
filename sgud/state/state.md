@@ -1,13 +1,13 @@
-# 現況（w-knowledge-relate）— 2026-11-11
+# 現況（w-knowledge-relate）— 2026-12-04
 
 > 只記現況，不寫過程（過程在 `../exp/`）。接續工作先讀本檔；完成一項功能或結束一輪工作即更新。
 > **路徑基準**：原始碼在 `src/`，本檔所列檔案路徑除已標 `src/`、`test/`、`toolg/` 者外皆相對 `src/`。
 
 ## 身分與位置
 
-- npm 套件 `w-knowledge-relate`（`package.json` 版本 1.0.13）；主入口 `src/WKnowledgeRelate.mjs`（具名匯出與預設匯出同一組，282 名）、總組裝 `createKnowledgeRelate`、執行期件 `createRelateRuntime`、物件 `relateObject.mjs`；`main` 指 `dist/w-knowledge-relate.umd.js`。
+- npm 套件 `w-knowledge-relate`（`package.json` 版本 1.0.63）；主入口 `src/WKnowledgeRelate.mjs`（具名匯出與預設匯出同一組，282 名）、總組裝 `createKnowledgeRelate`、執行期件 `createRelateRuntime`、物件 `relateObject.mjs`；`main` 指 `dist/w-knowledge-relate.umd.js`。
 - 佈局：`src/`（根層 5 檔＋`bench/ core/ domain/ ops/ stages/ standards/ stores/`）、`test/`、`toolg/`、`g.mjs`（離線範例）、`模型評比.csv`；不設 `exports`／`files`、不提供 `.npmignore`（npm 包＝git 版控內容，`sgud/` 與 `test/tools/` 隨包）。
-- 依賴：`w-knowledge-capture` ^1.0.18（其 AI 調度層須 `w-dispatch-ai` 1.0.86 起；經 `src/core/capturePackage.mjs`，130 名，含扣保留之 AI 呼叫之包裝 `reservedAiCallOf` 與一次呼叫之估計 `captureCallMsOf`；指定詞 `w-knowledge-capture/src/WKnowledgeCapture.mjs`；1.0.12 起提供產出鏈共用件與各段 `ctx.stamp`）、`w-knowledge-summarize` ^1.0.14（經 `src/core/summarizePackage.mjs`，33 名；指定詞 `w-knowledge-summarize/src/WKnowledgeSummarize.mjs`；測試橋接取其 `test/tools/`）、`wsemi` ^1.9.55；dev：`w-data-pipeline`、`w-dispatch-ai`、`w-orm-lmdb`（測試用）、`w-package-tools`（編譯與文件工具）。
+- 依賴：`w-knowledge-capture` ^1.0.72（其 AI 調度層須 `w-dispatch-ai` 1.0.86 起；經 `src/core/capturePackage.mjs`，含扣保留之 AI 呼叫之包裝 `reservedAiCallOf`、一次呼叫之估計 `captureCallMsOf`、時刻判準 `msOfTimeTZ`／`msOfTimeTZParam`；指定詞 `w-knowledge-capture/src/WKnowledgeCapture.mjs`；1.0.12 起提供產出鏈共用件與各段 `ctx.stamp`）、`w-knowledge-summarize` ^1.0.65（經 `src/core/summarizePackage.mjs`；指定詞 `w-knowledge-summarize/src/WKnowledgeSummarize.mjs`；測試橋接取其 `test/tools/`）、`wsemi` ^1.9.99；dev：`w-data-pipeline`、`w-dispatch-ai` ^1.0.138、`w-orm-lmdb`（測試用）、`w-package-tools`（編譯與文件工具）。
 - 被誰用：下游經各自之埠，以 `w-knowledge-relate/src/…` 與 `w-knowledge-relate/test/tools/…` 深層路徑取本套件之件。
 - 發布狀態：尚未發布（發布由使用者）。
 
@@ -49,9 +49,11 @@
 | 檢定標準 RS1～RS10 之掃描、存量處置（逐單位回退、resolvable 結案） | 落地 | STD-06／22／25／26／29；`unit-relate-standards`、`unit-relate-stockfix`、`unit-relate-holds`、`unit-relate-audit` |
 | 衝突定義單一來源 `CONFLICT_DEFINITION` | 落地 | REL-14；`unit-relate-prompts`、`unit-relate-domain` |
 | 免費 AI 能力評分（四角色；通用題組 15／15／15／16 案） | 落地；命令列 `node src/bench/cli.mjs` | GEN-15／16；`unit-relate-bench`、`api-relate-bench-ai` |
+| 時刻字串須帶時差（存量處置套用、讀帳 since、還原／撤回之時鐘、維護段 nowIso、選件 since／until、完成期限設定、排入登錄之 at 只讀一次） | 落地（隨抓取套件 1.0.72；不合者寫入前拒收） | 帳本鐵則 12；`unit-relate-time-params` |
 
 ## 已知缺口與待辦
 
+- **時刻參數之範圍外**（帳本鐵則 12〈刻意不套〉）：不經總組裝而直接組子階段且自備不帶時差之時鐘者，段內登錄待判時才拋（可能已部分寫入）；讀本套件自寫欄位之 `Date.parse` 比較照舊；`opt.at`／時鐘為 `Z` 或毫秒寫法時邊之 `produced.at` 取本機現在（行為同前）。
 - **一次呼叫之估計之已知限制**（抓取套件 `captureCallMsOf`；README §17）：取席位之 `use`，冷卻重排使實際首家可能不同；同 id 之 `ai.extraProviders` 取第一筆（調度層取最後一筆）；調度層內建條目表自帶之逾時看不到。修前「開工門檻不含席位 `timeoutMs`」已於排程第 402 項解（改用 `captureCallMsOf`）。
 - **RS5 開閘**（須使用者同意）：逐條覆核影子期候選帳 → 先 `'additive'` 再 `'all'`；第二席需有逐案兩回全過之席位。
 - **`模型評比.csv`** 含已不在 `w-dispatch-ai` 內建目錄之列（歷史記錄，不影響執行）；「AI 工作目錄」欄有兩種寫法（「套件外之工作目錄」「專案外之工作目錄」，抓取套件 1.0.2 起寫後者）。

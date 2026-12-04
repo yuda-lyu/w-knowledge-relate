@@ -99,8 +99,9 @@ const waivedSameProblem = (cur, edgeIdOf, std) => isestr(std) && stockWaiverKeyO
  *
  * @param {Object} holds 輸入 holds 集合
  * @param {Object} edge 輸入邊
- * @param {Object} o 輸入 { std:'RS1'|'RS2'|'RS3'|'RS8', why:String, at:ISO, next?:String(下一步;未給用存量改寫理由之說明) }
+ * @param {Object} o 輸入 { std:'RS1'|'RS2'|'RS3'|'RS8', why:String, at:ISO(登錄時刻與期限起點;須帶時差), next?:String(下一步;未給用存量改寫理由之說明) }
  * @returns {Promise} 回傳 Promise，resolve 回傳 'queued'｜'exists'｜'waived'(同一問題使用者已豁免)
+ * @throws {RangeError} 須登錄而 at 不帶時差時拋出(不寫入)
  * @example
  * const rows = new Map()
  * const holds = { get: async (id) => rows.get(id) ?? null, replace: async (r) => { rows.set(r.id, r) }, select: async () => [...rows.values()] }
@@ -117,6 +118,7 @@ const waivedSameProblem = (cur, edgeIdOf, std) => isestr(std) && stockWaiverKeyO
  * // => waived
  */
 export async function queueEdgeReview(holds, edge, o) {
+    const at = o.at // 只讀一次:計期限之起點即寫入之登錄時刻
     const cur = await holds.get(holdKey(RS6.objectEdge, edge.id, RS6.std))
     if (cur?.status === 'open') return 'exists'
     if (waivedSameProblem(cur, edge.id, o.std)) return 'waived'
@@ -125,9 +127,9 @@ export async function queueEdgeReview(holds, edge, o) {
         reason: `存量 ${o.std}：${String(o.why || '').slice(0, 160)}`,
         next: o.next || RELATE_HOLD_NEXT.edgeReviewStock,
         owner: 'pipeline',
-        deadline: relateHoldDeadlineOf(o.at),
+        deadline: relateHoldDeadlineOf(at),
         ctx: { from: edge.from, to: edge.to, type: edge.type, stockStd: o.std },
-    }, o.at)
+    }, at)
     return 'queued'
 }
 
@@ -136,9 +138,9 @@ export async function queueEdgeReview(holds, edge, o) {
  *
  * @param {Object} holds 輸入 holds 集合
  * @param {Object} o 輸入 { edgeId:String, from:String, to:String, reason:String(登錄原因), next?:String(下一步;未給為 RELATE_HOLD_NEXT.conflictCheck),
- *   ctx?:Object(附帶之脈絡;值為字串;stockStd 為來源標準), owner?:'pipeline'|'user'(預設 'pipeline'), at:ISO(登錄時刻) }
+ *   ctx?:Object(附帶之脈絡;值為字串;stockStd 為來源標準), owner?:'pipeline'|'user'(預設 'pipeline'), at:ISO(登錄時刻與期限起點;須帶時差) }
  * @returns {Promise} 回傳 Promise，resolve 回傳 'queued'｜'exists'(已有未結者)｜'waived'(同一問題使用者已豁免)
- * @throws {Error} edgeId、from、to、reason 非非空字串,或 holds 集合缺方法時拋出
+ * @throws {Error} edgeId、from、to、reason 非非空字串,holds 集合缺方法,或須登錄而 at 不帶時差(RangeError;不寫入)時拋出
  * @example
  * const rows = new Map()
  * const holds = { get: async (id) => rows.get(id) ?? null, replace: async (r) => { rows.set(r.id, r) }, select: async () => [...rows.values()] }
@@ -155,6 +157,7 @@ export async function queueConflictCheck(holds, o = {}) {
     for (const k of ['edgeId', 'from', 'to', 'reason']) {
         if (!isestr(o?.[k])) throw new Error(`queueConflictCheck 需要 ${k}（非空字串）`)
     }
+    const at = o.at // 只讀一次:計期限之起點即寫入之登錄時刻
     const cur = await holds.get(holdKey(RS4.objectEdge, o.edgeId, RS4.std))
     if (cur?.status === 'open') return 'exists'
     if (waivedSameProblem(cur, o.edgeId, o.ctx?.stockStd)) return 'waived'
@@ -163,9 +166,9 @@ export async function queueConflictCheck(holds, o = {}) {
         reason: o.reason,
         next: isestr(o.next) ? o.next : RELATE_HOLD_NEXT.conflictCheck,
         owner: o.owner || 'pipeline',
-        deadline: relateHoldDeadlineOf(o.at),
+        deadline: relateHoldDeadlineOf(at),
         ctx: { from: o.from, to: o.to, ...(isobj(o.ctx) ? o.ctx : {}) },
-    }, o.at)
+    }, at)
     return 'queued'
 }
 
@@ -174,9 +177,9 @@ export async function queueConflictCheck(holds, o = {}) {
  *
  * @param {Object} holds 輸入 holds 集合
  * @param {Object} p 輸入 { from:String, to:String, reason:String(提案之理由), reasonCut?:Integer(納入閘截短之原字數), proposer?:String(提案之實際成交者),
- *   segment?:String(來源段:forward｜reverse｜rotation｜reeval｜edgeReview), proposedAt?:ISO(提案時刻), at:ISO(登錄時刻), holdReason?:String(登錄原因) }
+ *   segment?:String(來源段:forward｜reverse｜rotation｜reeval｜edgeReview), proposedAt?:ISO(提案時刻), at:ISO(登錄時刻與期限起點;須帶時差), holdReason?:String(登錄原因) }
  * @returns {Promise} 回傳 Promise，resolve 回傳 'queued'｜'exists'(已有未結者)｜'waived'(使用者已豁免而提案理由未變)
- * @throws {Error} from、to、reason、at 非非空字串,或 holds 集合缺方法時拋出
+ * @throws {Error} from、to、reason、at 非非空字串,holds 集合缺方法,或須登錄而 at 不帶時差(RangeError;不寫入)時拋出
  * @example
  * const rows = new Map()
  * const holds = { get: async (id) => rows.get(id) ?? null, replace: async (r) => { rows.set(r.id, r) }, select: async () => [...rows.values()] }
@@ -188,8 +191,9 @@ export async function queueConflictCheck(holds, o = {}) {
  * // => edge-proposal RS4 pipeline forward 2026-10-05T10:00:00+08:00
  */
 export async function queueConflictProposal(holds, p = {}) {
-    for (const k of ['from', 'to', 'reason', 'at']) {
-        if (!isestr(p?.[k])) throw new Error(`queueConflictProposal 需要 ${k}（非空字串）`)
+    const at = p?.at // 只讀一次:驗的值即寫入的值
+    for (const [k, v] of [['from', p?.from], ['to', p?.to], ['reason', p?.reason], ['at', at]]) {
+        if (!isestr(v)) throw new Error(`queueConflictProposal 需要 ${k}（非空字串）`)
     }
     const id = edgeId(p.from, p.to)
     const cur = await holds.get(holdKey(RS4.objectProposal, id, RS4.std))
@@ -200,12 +204,12 @@ export async function queueConflictProposal(holds, p = {}) {
         reason: isestr(p.holdReason) ? p.holdReason : '新衝突之提案待兩席核對（衝突核對開啟）',
         next: RELATE_HOLD_NEXT.proposalPending,
         owner: 'pipeline',
-        deadline: relateHoldDeadlineOf(p.at),
+        deadline: relateHoldDeadlineOf(at),
         ctx: {
-            from: p.from, to: p.to, reason: p.reason, proposer: strOf(p.proposer), segment: strOf(p.segment) || 'forward', proposedAt: strOf(p.proposedAt) || p.at,
+            from: p.from, to: p.to, reason: p.reason, proposer: strOf(p.proposer), segment: strOf(p.segment) || 'forward', proposedAt: strOf(p.proposedAt) || at,
             ...(Number.isInteger(p.reasonCut) && p.reasonCut > 0 ? { reasonCut: p.reasonCut } : {}),
         },
-    }, p.at)
+    }, at)
     return 'queued'
 }
 

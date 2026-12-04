@@ -11,21 +11,23 @@
 //   成本只在讀);觸及下游已處理者另計(changedTouchExtracted)。
 
 import isobj from 'wsemi/src/isobj.mjs'
-import { noteConsumedOf } from '../core/capturePackage.mjs'
+import { noteConsumedOf, msOfTimeTZParam } from '../core/capturePackage.mjs'
 import { writeEdge, domainTypeRenamerOf, buildAdjacency } from '../stores/edgeStore.mjs'
 import { stampEdge, EDGE_PRODUCED_STAGES } from '../stores/edgeProvenance.mjs'
 import { LEDGER_FILES } from '../stores/relateLedgers.mjs'
 import { retireEdge } from '../stores/edgeRetire.mjs'
 import { needsReeval } from '../stores/relatedNotes.mjs'
-import { RELATE_API_HINT, RELATE_HOLD_NEXT } from '../stores/relateHolds.mjs'
+import { relateHoldDeadlineOf, RELATE_API_HINT, RELATE_HOLD_NEXT } from '../stores/relateHolds.mjs'
 import { queueEdgeReview } from '../standards/edgeQueue.mjs'
 
 /**
  * 開工前之維護(無 AI;見檔頭):型別改名之改寫與清單外告警(既有邊覆核開啟時另登錄 RS6 待判)、墓碑驅動之懸空清理、內容變更之反應
  *
  * @param {Object} o 輸入 { stores, edges, byId, ledgers, domain, stateDir, nowIso, log, edgeReviewOn:Boolean(relate.standards.edgeReview.enabled),
- *   prov?:Object(邊之產出鏈之產出者工廠,stores/edgeProvenance 之 createEdgeProvenance;型別改名之改寫追加 standards-fix 之產出者;未給即不寫產出鏈) }
+ *   prov?:Object(邊之產出鏈之產出者工廠,stores/edgeProvenance 之 createEdgeProvenance;型別改名之改寫追加 standards-fix 之產出者;未給即不寫產出鏈) };
+ *   nowIso 為寫入時刻;交覆核時(edgeReviewOn 且有 holds)另為待判期限起點,須帶時差(YYYY-MM-DDTHH:mm:ss[.sss] 加 Z 或 ±hh:mm)
  * @returns {Promise} 回傳 Promise，resolve 回傳 { edges(清理後), typeRenamed, typeOffList, typeOffListQueued, retired, dangling, changedSeen, changedTouchExtracted }
+ * @throws {Error} 交覆核而 nowIso 不帶時差(invalid o.nowIso: …)或待判期限超出年份 0000～9999 時拋出(任何改寫之前)
  * @example
  * let state = fs.mkdtempSync(path.join(os.tmpdir(), 'rel-'))
  * let ledgers = openRelateLedgers(state)
@@ -48,6 +50,12 @@ import { queueEdgeReview } from '../standards/edgeQueue.mjs'
  */
 export async function maintainRelations(o) {
     const { stores, byId, ledgers, domain, nowIso, log } = o
+    // 清單外型別交覆核時 nowIso 為待判期限起點:於任何改寫之前驗(不帶時差者不得先改名、到登錄待判才失敗)
+    const queueOffList = o.edgeReviewOn === true && !!stores.holds
+    if (queueOffList) {
+        msOfTimeTZParam(nowIso, 'o.nowIso', { required: true })
+        relateHoldDeadlineOf(nowIso)
+    }
     let edges = o.edges
     const det = { typeRenamed: 0, typeOffList: 0, typeOffListQueued: 0, retired: 0, dangling: 0, changedSeen: 0, changedTouchExtracted: 0 }
     // 型別改名(RS1′):改名表宣告之舊型別 → 現值與 history 機械改寫(id 不變、updatedAt 不動、兩端重投;與撤銷刪除同一規則 domainTypeRenamerOf)
@@ -83,7 +91,7 @@ export async function maintainRelations(o) {
         offEdges.push(e)
     }
     det.typeOffList = offEdges.length
-    if (o.edgeReviewOn === true && stores.holds) {
+    if (queueOffList) {
         for (const e of offEdges) {
             if (!byId.has(e.from) || !byId.has(e.to)) continue
             const r = await queueEdgeReview(stores.holds, e, {

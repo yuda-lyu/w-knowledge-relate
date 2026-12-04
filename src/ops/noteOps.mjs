@@ -66,7 +66,7 @@ import { writeFileAtomic } from '../core/capturePackage.mjs'
 import { readMd, writeMd } from '../core/summarizePackage.mjs'
 import { noteMaterialText } from '../core/summarizePackage.mjs'
 import { STATUS } from '../core/capturePackage.mjs'
-import { resolveHold, waiveHold, holdKey, listHolds } from '../core/capturePackage.mjs'
+import { resolveHold, waiveHold, holdKey, listHolds, msOfTimeTZParam } from '../core/capturePackage.mjs'
 import { checkKey, needsCheck, recordCheck } from '../core/stores/checks.mjs'
 import { typeRankOf, persistEdge, generationMismatchOf, buildAdjacency, sameEdge, edgeId, mergeEdge, domainTypeRenamerOf, makeEdge } from '../stores/edgeStore.mjs'
 import { openRelateLedgers, appendAudit, readAuditRows, LEDGER_FILES } from '../stores/relateLedgers.mjs'
@@ -82,7 +82,7 @@ import { RS4 } from '../stores/conflictCheckPolicy.mjs'
 import { relationTypesVersionOf } from '../stores/edgeCheckKit.mjs'
 import { createCheckHasher } from '../stores/checkMaterial.mjs'
 import { RS6 } from '../stores/edgeReviewPolicy.mjs'
-import { RS5, waiverCoversEdge, RELATE_API_HINT, RELATE_BASELINE_RULING_PREFIX } from '../stores/relateHolds.mjs'
+import { RS5, waiverCoversEdge, relateHoldDeadlineOf, RELATE_API_HINT, RELATE_BASELINE_RULING_PREFIX } from '../stores/relateHolds.mjs'
 import { queueConflictCheck } from '../standards/edgeQueue.mjs'
 import { projectAffected } from './projectOps.mjs'
 import { projectNotes } from '../stores/noteProjection.mjs'
@@ -200,6 +200,19 @@ async function restoredStandards(deps, edge, notes, o) {
         await queueConflictCheck(stores.holds, { edgeId: edge.id, from: edge.from, to: edge.to, reason: `${o.source}之衝突邊尚未經衝突核對（RS4）`, ctx: { restoredFrom: o.retiredAs }, at })
     }
     return { ruling: '', rs4Queued: true }
+}
+
+/**
+ * 可能登錄衝突核對待判之維運件(restoreNote、restoreEdge、revertEdgeRevision 之寫入路徑)之時鐘:任何寫入之前驗——帶回或回復之衝突邊
+ *   之待判期限以 deps.clock.iso8() 為起點,不帶時差者不得先改寫、到期限處才失敗
+ *
+ * @param {Object} deps 輸入維運 deps(取 clock.iso8)
+ * @throws {Error} 時鐘值不帶時差(invalid deps.clock.iso8(): …)或期限超出年份 0000～9999 時拋出
+ */
+function assertOpClock(deps) {
+    const at = deps.clock.iso8()
+    msOfTimeTZParam(at, 'deps.clock.iso8()', { required: true })
+    relateHoldDeadlineOf(at)
 }
 
 /**
@@ -664,7 +677,8 @@ export async function undoDeleteNote(deps, slug, opt = {}) {
  *   rs4Queued:Integer(帶回之衝突邊登錄 RS4 待判之條數;預演為將登錄), reversePairs:Integer(放回之反向待處理對數;預演為將放回), std:{ fixed:Array, held:Array, contentChanged:Boolean(內容章有變),
  *   titleChanged:Boolean(標題有變) }|null, neighbors:Array(仍在之鄰居), projected? }
  * @throws {Error} 缺 deps.domain、找不到封存(且非「只記了墓碑」之半刪)、封存壞、世代不符、筆記仍未達標準(未明示 withHolds;預演不拋,記 refused)、
- *   封存之 md 讀不到而須以筆記標準判定時拋出(皆於任何寫入前)
+ *   封存之 md 讀不到而須以筆記標準判定時拋出(皆於任何寫入前);非預演而 deps.clock.iso8() 不帶時差(invalid deps.clock.iso8(): …;衝突邊之
+ *   待判期限起點)亦於任何寫入前拋;還原閘之時鐘不帶時差而須登錄筆記待判者於寫 md 與記錄之前拋(RangeError;摘要套件)
  * @example
  * let state = fs.mkdtempSync(path.join(os.tmpdir(), 'rel-'))
  * let mem = (rows) => {
@@ -700,6 +714,7 @@ export async function restoreNote(deps, slug, opt = {}) {
     const domain = domainOf(deps, 'restoreNote')
     const dry = opt.dryRun === true
     const { stores, dirs, clock } = deps
+    if (!dry) assertOpClock(deps)
     // 預演純讀:不開帳(開帳會隔離壞檔),墓碑以唯讀讀之
     let ledgers = null
     if (dry) assertGeneration(await stores.relations.select())
@@ -767,9 +782,15 @@ export async function restoreNote(deps, slug, opt = {}) {
         out.reversePairs = (await reversePairsBackOf(arc, slug, noteOf, stores.relations)).filter((p) => !linked.has(p.o === slug ? p.n : p.o)).length
         return { ...out, edgesRestored: plan.put.length, std: stdOut([]) }
     }
+    // 筆記之待判先於 md 與記錄之寫入(先記後寫);閘之時鐘不合而拋時(其期限起點),本篇尚未寫任何東西
+    let held = []
+    if (!rec0 && std && (std.violations.length || std.undetermined.length)) {
+        const h = await deps.noteGate.hold(rec, std.results)
+        held = h.held
+        if (h.noHolds) deps.log?.warn?.(`還原筆記 ${slug}：未開 holds 集合，仍未達標準／未能判定之標準（${[...std.violations, ...std.undetermined].map((r) => r.std).join('、')}）未登錄待判`)
+    }
     // 先記後寫:本篇與鄰居記待投影、總覽待重建
     ledgers.touch([slug, ...plan.neighbors])
-    let held = []
     if (!rec0) {
         // md(修正後者寫入;不在者自封存副本放回)
         if (mdFile && std?.mdChanged) {
@@ -777,12 +798,6 @@ export async function restoreNote(deps, slug, opt = {}) {
             writeMd(mdFile, std.md.front, std.md.body)
         }
         else if (mdFile && !fs.existsSync(mdFile) && fs.existsSync(files.md)) writeFileAtomic(mdFile, fs.readFileSync(files.md, 'utf8'))
-        // 筆記之待判先於放回記錄(先記後寫)
-        if (std && (std.violations.length || std.undetermined.length)) {
-            const h = await deps.noteGate.hold(rec, std.results)
-            held = h.held
-            if (h.noHolds) deps.log?.warn?.(`還原筆記 ${slug}：未開 holds 集合，仍未達標準／未能判定之標準（${[...std.violations, ...std.undetermined].map((r) => r.std).join('、')}）未登錄待判`)
-        }
         const ins = await stores.notes.insertNew([rec])
         if (ins.addCount !== 1) throw new Error(`筆記記錄 ${slug} 還原失敗`)
     }
@@ -1050,7 +1065,8 @@ export async function reevalRequeue(deps, opt = {}) {
  *   project?:Boolean(預設 true:套用後當場投影兩端) }
  * @returns {Promise} 回傳 Promise，resolve 回傳 { id, found, restorable, reason(不可還原之原因), applied, resumed?(現值已為還原之值:續作), retiredAs?, fixes?, edge?,
  *   reasonReplaced?, ruling:'RS4'|'RS6'|''(視為使用者裁示之標準), rs4Queued:Boolean(登錄 RS4 待判;預演為「將登錄」), projected? }
- * @throws {Error} 缺 deps.domain(任何寫入前)、世代不符、套用裁示而未開 checks 集合(任何寫入前)時拋出
+ * @throws {Error} 缺 deps.domain(任何寫入前)、世代不符、套用裁示而未開 checks 集合(任何寫入前)時拋出;apply 而 deps.clock.iso8() 不帶時差
+ *   (invalid deps.clock.iso8(): …;任何寫入前)亦拋
  * @example
  * let state = fs.mkdtempSync(path.join(os.tmpdir(), 'rel-'))
  * let mem = (rows) => {
@@ -1088,6 +1104,7 @@ export async function reevalRequeue(deps, opt = {}) {
 export async function restoreEdge(deps, id, opt = {}) {
     const domain = domainOf(deps, 'restoreEdge')
     const { stores } = deps
+    if (opt.apply === true) assertOpClock(deps)
     // 預演(非 apply)純讀:不開帳(開帳會隔離壞檔),稽核直讀;世代檢核照做
     let ledgers = null
     if (opt.apply === true) ledgers = (await openChecked(deps)).ledgers
@@ -1196,7 +1213,8 @@ async function revertedStandards(deps, edge, notes, o) {
  *   how 'row'＝稽核列帶改寫前之三欄而換回、'history'＝由現行邊退一筆(列無此欄之舊帳列,或改寫前本無產出鏈而三欄移除)、'none'＝無須動或判不了;done 為 false 時不動並帶
  *   why〔stores/edgeProvenance 之 PRODUCED_UNDO_WHY:history-mismatch、stage-mismatch、at-unverifiable、newer-than-row、history-dropped〕;預演亦帶),
  *   rs4Queued:Boolean(預演為「將登錄」), projected? }
- * @throws {Error} 缺 deps.domain(任何寫入前)、世代不符、套用裁示而未開 checks 集合(任何寫入前)時拋出
+ * @throws {Error} 缺 deps.domain(任何寫入前)、世代不符、套用裁示而未開 checks 集合(任何寫入前)時拋出;apply 而 deps.clock.iso8() 不帶時差
+ *   (invalid deps.clock.iso8(): …;任何寫入前)亦拋
  * @example
  * let state = fs.mkdtempSync(path.join(os.tmpdir(), 'rel-'))
  * let mem = (rows) => {
@@ -1236,6 +1254,7 @@ async function revertedStandards(deps, edge, notes, o) {
 export async function revertEdgeRevision(deps, id, opt = {}) {
     const domain = domainOf(deps, 'revertEdgeRevision')
     const { stores } = deps
+    if (opt.apply === true) assertOpClock(deps)
     // 預演(非 apply)純讀:不開帳,段帳直讀;世代檢核照做
     let ledgers = null
     if (opt.apply === true) ledgers = (await openChecked(deps)).ledgers

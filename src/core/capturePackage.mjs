@@ -19,6 +19,8 @@ export {
     resolveLocale, scriptOf, scriptApplies, SCRIPT_NA_DETAIL,
     sha1, cutAtBoundary, slugSuffixOf, SLUG_SUFFIX_CHARS,
     oneline, readJson, writeFileAtomic, strOf, textValueOf, strictTextOf, cmp, unknownKeysProblem, isDirectRun,
+    // 帶時差之時刻字串之判準(接受時刻字串之公開參數與設定同一判準:寫入前驗用 msOfTimeTZParam,比對已存值用 msOfTimeTZ)
+    msOfTimeTZ, msOfTimeTZParam,
     // ── ② 設定合併規則、席位表、詞彙(抓取共用之鍵;詞彙表解析之共用件——頭之政策、子集、guide 之合併、改名鏈)──
     mergeSettingsGroup, cloneSettingsDefault, seatsFrom, seatLabelsFrom,
     resolveVocab as resolveCaptureVocab, captureVocabDefaultOf, CAPTURE_VOCAB_KEYS, kbLabelOf, pickCaptureVocab, vocabHeadOf, pickVocabKeys, mergeGuideFields, renameChainProblems,

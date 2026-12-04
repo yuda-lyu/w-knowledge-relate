@@ -46,7 +46,7 @@ import isestr from 'wsemi/src/isestr.mjs'
 import { STATUS, strOf, scriptOf } from '../core/capturePackage.mjs'
 import {
     holdKey, stockLedgerFileOf, stockAtOf, stockLedgerRowsOf, stockLedgerWriter, appendRollbackRow, rollbackPlanOf, stockErrorOf, holdStockUnfixable, closeStockHold, rollbackStockHold, reopenStockHold,
-    stockHoldProblems,
+    stockHoldProblems, msOfTimeTZParam,
 } from '../core/capturePackage.mjs'
 import { checkKey } from '../core/stores/checks.mjs'
 import { writeEdge, sameEdge } from '../stores/edgeStore.mjs'
@@ -418,7 +418,8 @@ export async function planEdgeStockFix(deps, opt = {}) {
  *   checks?(RS4／RS6 檢核紀錄;未開者不同步) }, domain(關聯 domain), dirs?:{ state }(處置帳之預設位置), clock? }
  * @param {Object} plan 輸入 planEdgeStockFix 之產物(取 items 中 object 為 edge／edge-review 者、unfixable 與 resolvable 中 EDGE_FIX_STDS 者;他模組之項略過)
  * @param {Object} [opt={}] 輸入設定物件
- * @param {String} [opt.at] 輸入處置時刻 ISO(帳列之 at、待判之登錄時刻;預設 clock.iso8() 或現在)
+ * @param {String} [opt.at] 輸入處置時刻(帳列之 at、待判之登錄時刻與期限起點;未給〔undefined、null、空字串〕取 deps.clock.iso8()、再無取現在)。
+ *   須帶時差:YYYY-MM-DDTHH:mm:ss[.sss] 加 Z 或 ±hh:mm(時鐘值亦同)
  * @param {String} [opt.ledgerFile] 輸入處置帳(JSONL)絕對路徑(未給為 deps.dirs.state 下之 STOCK_LEDGER_FILE)
  * @param {Function} [opt.onEdgeFixed] 輸入 (before, after) => Object|undefined(可為 async):每條 RS3 修正寫入後呼叫,回傳之物件併入該帳列
  *   (本模組之欄位不被覆寫);拋錯者該條照記帳、列入 errors
@@ -426,7 +427,8 @@ export async function planEdgeStockFix(deps, opt = {}) {
  *   rows:Array(本次寫入之帳列), affected:Array(RS3 修正之邊之兩端筆記 id;去重), held:[{ key, id, std }](修不了者之新登錄;交兩席改寫者
  *   之鍵為 RS6／RS4 之待判、只沿革者為 edge:<邊 id>:RS3), resolved:Array(本次結案之登錄鍵),
  *   alreadyHeld:Array(已有未結、或同一問題已豁免之登錄鍵), stale:Array(現值已不須處置、已可確定性修正或邊已不在之 id), errors:[{ id, object, error }], ledgerFile }
- * @throws {Error} deps.stores.relations 缺 get／patch／replace、deps.stores.notes 缺 get、缺 deps.domain、或處置帳之路徑皆未給時拋出(任何寫入前)
+ * @throws {Error} deps.stores.relations 缺 get／patch／replace、deps.stores.notes 缺 get、缺 deps.domain、處置帳之路徑皆未給、opt.at 給了而非帶時差之時刻字串
+ *   (invalid opt.at: …)、未給 opt.at 而時鐘值不帶時差(invalid deps.clock.iso8(): …)、待判期限超出年份 0000～9999 時拋出(皆於任何讀寫之前)
  * @example
  * need test in nodejs.
  *
@@ -444,10 +446,15 @@ export async function applyEdgeStockFix(deps, plan, opt = {}) {
     if (!isobj(opt)) {
         opt = {}
     }
+    // 處置時刻(帳列之 at、待判之登錄時刻與期限起點)於任何讀寫之前驗(同抓取套件之 applyCs12Fix):不帶時差者不得先改寫邊、到期限處才逐件失敗
+    const optAt = opt.at // 只讀一次:驗的值即寫入的值
+    msOfTimeTZParam(optAt, 'opt.at')
+    const at = stockAtOf(deps, { at: optAt })
+    msOfTimeTZParam(at, 'deps.clock.iso8()', { required: true }) // opt.at 給了者上一行已驗,此處只可能因時鐘值而拋
+    relateHoldDeadlineOf(at) // 期限超出年份 0000～9999 者亦於寫入前拋
     const ledgerFile = stockLedgerFileOf(deps, opt, 'applyEdgeStockFix')
     const ledgers = edgeLedgersOf(deps, 'applyEdgeStockFix')
 
-    const at = stockAtOf(deps, opt)
     // 邊之產出鏈之產出者工廠(輪次外之維運件:stamp null;寫入時刻同處置帳列之 at——格式不符者取現在)
     const prov = createEdgeProvenance({ stamp: null, nowIso: () => at })
     const onEdgeFixed = isfun(opt.onEdgeFixed) ? opt.onEdgeFixed : null
@@ -633,11 +640,12 @@ export async function verifyEdgeStockChain(deps, rows) {
  *
  * @param {String} file 輸入處置帳絕對路徑
  * @param {Object} [opt={}] 輸入設定物件
- * @param {String} [opt.since] 輸入只取此時刻起之列(以時刻比較)
- * @param {String} [opt.at] 輸入只取此時刻之列(某次套用之列;連鎖斷言用)
+ * @param {String} [opt.since] 輸入只取此時刻起之列(帶時差之時刻字串:YYYY-MM-DDTHH:mm:ss[.sss] 加 Z 或 ±hh:mm;以時刻比較,列之 at 不帶時差者依字面;
+ *   未給〔undefined、null、空字串〕不篩)
+ * @param {String} [opt.at] 輸入只取此時刻之列(某次套用之列;連鎖斷言用;字面相等)
  * @param {Boolean} [opt.allowBad=false] 輸入有無法解析之列時是否略過(預設即拋)
  * @returns {Array} 回傳列陣列(依檔內順序)
- * @throws {Error} 帳有無法解析之列而未給 allowBad 時拋出(訊息列行號)
+ * @throws {Error} opt.since 給了而非帶時差之時刻字串(invalid opt.since: …;先於讀帳);帳有無法解析之列而未給 allowBad 時拋出(訊息列行號)
  * @example
  * need test in nodejs.
  *

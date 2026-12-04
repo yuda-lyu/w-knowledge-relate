@@ -41,6 +41,10 @@ GEN-23 為使用端之派工規範，本套件不收（無此號）；STD-05、1
 9. **發布面**：`main` 指 `dist/w-knowledge-relate.umd.js`、**不設 `exports` 與 `files`**（下游以 `…/src/…`、`…/test/tools/…` 深層路徑取用）；**不提供 `.npmignore`**（npm 包＝git 版控內容，依 `.gitignore`；本套件無外部執行檔，`test/` 與 `docs/` 皆 <10MB）——`sgud/`、`test/`（含 `test/tools/`、`golden/`）、`docs/` 皆隨包，`CLAUDE*.md`、`tmp`、`test/_tmp` 由 `.gitignore` 排除、不入包（以 `npm pack --dry-run` 清單驗：含 `sgud/` 與 `test/tools/`、不含 `CLAUDE*.md`）。範例 `g.mjs` 離線可執行、輸出與檔末 `// =>` 相符、README 之 Example 含其全文。守門：`unit-relate-package` ②〈發布面〉（無 `.npmignore`、`.gitignore` 規則）、〈打包清單〉（`npm pack --dry-run`）與 `g.mjs` 案。
 10. **編譯清單與 JSDoc**：`toolg/gDistRollup.mjs` 之 external／globals 自 `src/WKnowledgeRelate.mjs` 之 import 圖（含經抓取、摘要套件再引用之自有套件原始碼）盤點，`opencc-js/dict/*` 須打包；`src/` 每個匯出函數皆有說明、`@param`、`@returns`、`@example`（範例之 `// =>` 為實跑輸出）。盤點指令見下表。
 11. **命令列用法字串為實際路徑**：`src/bench/cli.mjs` 與四角色之 `cli.command`／`cli.casesHelp` 印出之用法為套件佈局下可執行之路徑（`node src/bench/cli.mjs`、`src/bench/cases/…`）；守門：`unit-relate-bench`〈印出之命令列用法〉案（直接執行 `--help` 與失敗路徑）。
+12. **解讀時刻字串之入口須帶時差**（抓取套件 1.0.72 之判準，經 `core/capturePackage` 取 `msOfTimeTZ`／`msOfTimeTZParam`，不自寫）：給了而不合即拒收，**寫入類於任何讀寫之前驗**（驗的值即用的值、只讀一次；待判期限超出年份亦先算先拋）。
+    - 已套：`standards/stockFix.applyEdgeStockFix`（`opt.at`、時鐘值）、`readEdgeStockLedger` 之 `since`（由抓取套件驗）、`ops/noteOps` 之 `restoreNote`（非預演）／`restoreEdge`／`revertEdgeRevision`（apply）之 `deps.clock.iso8()`、`restoreNote` 之還原閘 `hold` 先於寫 md、`stages/relateMaintain.maintainRelations` 之 `nowIso`（交覆核時）、`ops/provenanceOps.edgesByProvenance` 之 `since`／`until` 與已存 `produced.at`、`core/relateSettings` 之 `dateOrEmpty`（曆日或帶時差）、`standards/edgeQueue` 三支登錄與 `stores/relateHolds.relateHoldDeadlineOf`（抓取套件之 `holdDeadlineOf` 拋）、自訂 `cfg.clock`（抓取套件建構期驗）。
+    - 刻意不套：只寫入不解讀者（`planEdgeStockFix`／`rollbackEdgeStockFix` 之 `opt.at`、`deleteNote`／`undoDeleteNote`／`pruneDangling`／`reevalBaseline` 之時鐘值、`makeEdge`／`retireEdge`／`rewriteEdge` 之時刻）；讀本套件自寫之持久欄位而以 `Date.parse` 比較者（`noteOps` 之 `later`／`lastRevisionOf`、`relateHolds.waiverCoversEdge`、`relateLedgers.recentReevalRetiredIds`、`edgeProvenance.producedUndoPlanOf`）；各子階段（不經總組裝而自備時鐘者，README §12 載明）。
+    - 盤點：`git grep -nE "Date\.parse\(" -- src`（命中只可為上列持久欄位與 `relateStage` 之內部時鐘值）、`git grep -nE "relateHoldDeadlineOf\(" -- src`（每一呼叫之上游若有先於它之寫入，起點須於寫入前已驗）。守門：`test/unit-relate-time-params.test.mjs`（含子行程多時區）。
 
 ## 盤點指令與判準
 
@@ -59,4 +63,5 @@ GEN-23 為使用端之派工規範，本套件不收（無此號）；STD-05、1
 
 - 結構與契約：`unit-relate-package`、`unit-relate-registry`、`unit-relate-contract`、`unit-relate-log-contract`、`unit-relate-locale`、`unit-settings`、`unit-vocab`、`unit-relate-prompts`、`unit-relate-object`、`unit-relate-entry`、`unit-relate-assembly`
 - 邊與段：`unit-relate-edges`、`unit-relate-gate`、`unit-relate-stage`、`unit-relate-change`、`unit-relate-rotation`、`unit-relate-forward-reserve`、`unit-relate-aicall`、`unit-relate-chain`、`unit-flow-relate`、`unit-relate-conflictcheck`、`unit-relate-edgereview`、`unit-relate-reeval`、`unit-relate-standards`、`unit-relate-checks`、`unit-relate-delete`、`unit-relate-projection`、`unit-relate-stockfix`、`unit-relate-holds`、`unit-relate-audit`、`unit-relate-domain`、`unit-flow-provenance`、`unit-relate-provenance`（REL-19）
+- 時刻參數：`unit-relate-time-params`（鐵則 12；時區探針 `test/tools/timeZoneProbe.mjs`）
 - 評分：`unit-relate-bench`；真 AI：`api-relate-bench-ai`（`WK_LIVE_AI=1` 才跑）

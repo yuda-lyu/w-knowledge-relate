@@ -299,7 +299,7 @@ createKnowledgeRelate({
 | | `maxTries`／`guard` | 3／20 | 同一篇逾次未評完即登錄待判／單輪待重評篇數逾此即不開工(確認後以 `reevalBaseline` 重設基準) |
 | | `ai` | `{ first:null, second:null, third:null }` | 重評之判定小組(first 未設即 `relate.ai`、second 未設即 first) |
 | `relate.standards.conflictCheck` | `enabled`／`perRun`／`pageSize`／`maxTries` | false／0／10／3 | 衝突核對(RS4):開啟時新衝突經兩席核對才寫入;並消化待判與存量衝突邊(每輪 `perRun` 條) |
-| `relate.standards.edgeReview` | `enabled`／`perRun`／`pageSize`／`maxTries`／`deadline` | false／0／10／3／`''` | 既有邊覆核(RS6);`deadline` 為完成期限(ISO 日期,`''` 不設;給了即隨報告帶出) |
+| `relate.standards.edgeReview` | `enabled`／`perRun`／`pageSize`／`maxTries`／`deadline` | false／0／10／3／`''` | 既有邊覆核(RS6);`deadline` 為完成期限(`''` 不設;ISO 日期 `YYYY-MM-DD`,或帶時差之時刻,見 §12〈時刻字串須帶時差〉;給了即隨報告帶出) |
 | `relate.standards` | `ai` | `{ first:null, second:null, third:null }` | 衝突核對與既有邊覆核共用之判定小組(開啟時 first、second 必填) |
 | | `scanEachRun` | false | 每輪結束掃一次可確定性判定之標準(逐邊讀兩端筆記,大庫耗時) |
 | `relate` | `graphProduced` | false | `graph.json` 之邊是否另帶產出鏈之純量摘要 `produced:{ stamp, stage, provider }`(預設不帶,`graph.json` 與無產出鏈時逐位元組相同;邊記錄恆帶產出鏈,見 §12〈邊之產出鏈〉) |
@@ -470,6 +470,23 @@ const rt = createRelateRuntime(cfg, settings, {
 | `queueConflictProposal(holds, { from, to, reason, reasonCut?, proposer?, segment?, proposedAt?, at })` | 是 | 新衝突之提案於暫緩當下持久為 RS4 提案待判(衝突核對開啟時各段自動呼叫;已有未結者不重登;使用者已豁免而理由未變者不重提) |
 | `edgesByProvenance(deps, { stamp?, stage?, provider?, seat?, since?, until?, history? })` | 否 | 依邊之產出鏈選邊(純讀;`deps`＝`{ stores:{ relations } }`),見下〈邊之產出鏈〉 |
 
+**時刻字串須帶時差**:本套件接受時刻字串之參數與設定,時刻須帶時差——`YYYY-MM-DDTHH:mm:ss[.sss]` 加 `Z` 或 `±hh:mm`(毫秒恰三位;判準＝抓取套件之 `msOfTimeTZ`)。省略偏移之時刻依主機時區解讀、只給日期者依 UTC 解讀,同一輸入在不同主機得不同結果;不合者拒收,寫入類先於任何讀寫。參數之錯誤訊息不回顯輸入值;設定鍵之錯誤照設定合併器列出收到之值。
+
+| 入口 | 參數 | 不合時 | 未給時 |
+|---|---|---|---|
+| `applyEdgeStockFix` | `opt.at`;未給取 `deps.clock.iso8()` | 任何讀寫之前拋 `invalid opt.at: …`／`invalid deps.clock.iso8(): …`;待判期限超出年份 0000～9999 亦於寫入前拋 | 取時鐘;未給時鐘或時鐘回空值即取現在 |
+| `readEdgeStockLedger` | `opt.since`(只給日期亦拒) | 讀帳前拋 `invalid opt.since: …` | 不篩 |
+| `restoreNote`(非預演)、`restoreEdge`／`revertEdgeRevision`(`apply`) | `deps.clock.iso8()` | 任何寫入之前拋 `invalid deps.clock.iso8(): …`(期限超出年份亦同;預演不受影響)。`restoreNote` 之 `noteGate` 時鐘不合而須登錄筆記待判者,於寫 md 與記錄之前拋(摘要套件) | — |
+| `maintainRelations` | `o.nowIso`(交覆核時:`edgeReviewOn` 且有 `holds`) | 任何改寫之前拋 `invalid o.nowIso: …`(期限超出年份亦同) | 交覆核時必給;不交覆核者不解讀 |
+| `queueConflictCheck`／`queueEdgeReview`／`queueConflictProposal`、`relateHoldDeadlineOf` | `at`／`nowIso` | 須登錄(或計期限)時拋 `RangeError`,不寫 | 同左(`queueConflictProposal` 缺 `at` 一律拋 `Error`) |
+| `edgesByProvenance` | `query.since`／`until` | reject | 不篩 |
+| 設定 `relate.standards.edgeReview.deadline` | `''`、曆日 `YYYY-MM-DD` 或帶時差之時刻 | 建構期拋 | `''` |
+| `createKnowledgeRelate` 之 `cfg.clock` | 自訂時鐘之 `iso8()` | 建構期拋(抓取套件) | 依 `timeZone` 建立(帶偏移) |
+
+邊之產出鏈之 `produced.at` 恆為 `±hh:mm` 之本地時區 ISO(秒級):`opt.at` 或時鐘值為 `Z`／毫秒寫法者,`produced.at` 取本機現在(帳列與待判仍記給定值)。
+
+只把值寫入記錄而不解讀者不檢(`planEdgeStockFix`／`rollbackEdgeStockFix` 之 `opt.at`;`deleteNote`、`undoDeleteNote`、`pruneDangling`、`reevalBaseline` 取之時鐘值)。不經 `createKnowledgeRelate` 而自行組子階段者,自備之 `deps.clock.iso8()` 亦須帶時差——段內登錄待判時才拋,其前之寫入已落地。
+
 **邊之產出鏈(produced;跨套件規格〈知識套件之產出鏈〉)**:邊記錄每次「新建、改型、判定小組改寫、標準修正」追加一筆產出者,記錄帶三欄——`produced`(最後一筆)、`producedHistory`(至多最近 50 筆,舊→新;超出捨最舊並於 `producedHistoryDropped` 累計)、`producedHistoryDropped`。一筆產出者:`{ v:1, stamp, stage, seat, provider, promptFp?, pkg, at }`(組出與檢核取抓取套件之 `makeProduced`／`appendProduced`):
 
 | 欄 | 值 |
@@ -483,7 +500,7 @@ const rt = createRelateRuntime(cfg, settings, {
 - **只在「新建」與「可見欄位(`from`／`to`／`type`／`reason`)改變」時追加**:跨輪再現之提案落敗而只入 `history`、重評判定保留等不改邊者不追加——否則依輪次撤回邊時會誤傷只是被再提案之舊邊。
 - **舊邊不回填**:無 `produced` 之邊不出現在依產出鏈之選件結果;邊既有之 `createdAt`／`updatedAt` 不動、不另加 `at`(`produced.at` 即寫入時刻)。
 - **還原類**:`undoDeleteNote`、`restoreNote`、`restoreEdge` 原樣放回者帶撤出前之產出鏈(不追加);經型別改名、納入閘確定性修正或使用者給新理由而邊值已變者,追加 `standards-fix`。存量處置之回退(`rollbackEdgeStockFix`)撤銷該次處置所留之產出鏈(回退不是新的產出)。`revertEdgeRevision`(撤回判定小組之改寫)同為**撤銷**:撤回後可見內容為改寫前之值,`produced` 即改寫前之那一筆、`producedHistory` 少該次改寫之一筆,不追加新紀錄(改寫前無產出鏈者三欄移除)。改寫前之產出鏈取自三段稽核之改寫列(`edge` 另帶改寫前之 `produced`／`producedHistory`／`producedHistoryDropped`,新增欄位);列無此欄(舊帳列)者由現行邊判——`produced` 為歷史末筆、階段＝該段、寫入時刻不晚於該列之 `at` 時退一筆(歷史只有一筆而無捨去者＝改寫前無產出鏈);判不了則不動、撤回照做,回傳 `producedUndo:{ done:false, how:'none', why }`(`why` 為 `history-mismatch`／`stage-mismatch`／`at-unverifiable`／`newer-than-row`／`history-dropped` 之一;歷史滿 50 筆後之改寫已捨去最舊一筆,退一筆時 `producedHistoryDropped` 不減)。
-- **`edgesByProvenance(deps, query)`**:`query` 之 `stamp`(14 碼字串或 `null`)、`stage`(小寫連字號名)、`provider`／`seat`(非空字串或 `null`)全等,`since`／`until`(須帶 `Z` 或 `±hh:mm` 之時間字串;含端點、依時刻先後比對)比對 `produced.at`;條件皆為「且」;`history:true` 改比對 `producedHistory` 之任一筆(同一筆須同時滿足全部條件),回傳之 `produced` 為符合條件之最近一筆。回傳 `[{ edgeId, from, to, type, produced }]`(依 `produced.at`、同刻依 `edgeId`)。純讀、不新增寫入路徑;`deps` 無效、`query` 非一般物件、含未知之鍵或任一條件無效皆 reject(**不改用預設**——條件被當成未給會放寬成「全部有產出鏈之邊」,而選件之後接的是撤出)。
+- **`edgesByProvenance(deps, query)`**:`query` 之 `stamp`(14 碼字串或 `null`)、`stage`(小寫連字號名)、`provider`／`seat`(非空字串或 `null`)全等,`since`／`until`(帶時差之時刻字串,見上〈時刻字串須帶時差〉;含端點、依時刻先後比對)比對 `produced.at`(已存之 `at` 不帶時差者有時刻條件時不符,無條件時排序殿後);條件皆為「且」;`history:true` 改比對 `producedHistory` 之任一筆(同一筆須同時滿足全部條件),回傳之 `produced` 為符合條件之最近一筆。回傳 `[{ edgeId, from, to, type, produced }]`(依 `produced.at`、同刻依 `edgeId`)。純讀、不新增寫入路徑;`deps` 無效、`query` 非一般物件、含未知之鍵或任一條件無效皆 reject(**不改用預設**——條件被當成未給會放寬成「全部有產出鏈之邊」,而選件之後接的是撤出)。
 - **選件 → 撤出 → 重關聯**:使用端以 `edgesByProvenance` 選出某輪或某供應者所出之邊,逐條以 `retireEdge`(撤出理由 `'reprocess'` 已登錄,可由 `restoreEdge` 依稽核還原;稽核列之邊值帶產出鏈)撤出,兩端再投、重關聯;撤出流程與稽核格式不變。
 
 **待判之處置屬抓取套件**:待判登錄(鍵 `<物件>:<id>:<標準>`;與抓取、摘要套件同一集合)之列表、逾期、要求重試、豁免——`listHolds`、`overdueHolds`、`requestRetry(holds, id, { at })`、`waiveHold(holds, id, { by, ruling, at })`——自抓取套件取用,本套件不轉出。本套件之待判字樣(原因與下一步)一律指本套件之 API 與選項,期限一律 `relateHoldDeadlineOf`。
@@ -561,6 +578,7 @@ node <mocha 路徑>/bin/mocha.js --timeout 180000 test/<檔名>      # 單檔
 | 檢定標準 | `unit-relate-{registry,audit,stockfix}` | 標準之登記(執行處之檔與函數存在、版本單一來源)、存量掃描(與新進閘同一判定、豁免、AI 標準)、存量處置(預演／套用／回驗／回退、處置帳) |
 | 物件與組裝 | `unit-relate-object`、`unit-relate-assembly`、`unit-relate-entry`、`unit-relate-package` | 物件之子階段序列、錨點路由與固定格式摘要;總組裝與執行期件之逐鍵檢核、domain 與提示詞、啟用功能之檢核、網路判斷、席位與調度層事件、每輪掃描;入口匯出;**套件邊界、依賴、發布面(不設 `exports` 與 `files`、`.npmignore`、`LICENSE`)、`npm pack --dry-run` 之打包清單、範例 `g.mjs` 離線可執行且 README 含其全文、發布內容不帶宿主之痕跡、預設領域中立、舊名、沿革與面向使用者之字樣**(判準取抓取套件之 `test/tools/historyMarks`,四套件同一份;不以名指下游之工作) |
 | 契約與流程 | `unit-relate-log-contract`、`unit-flow-relate`、`unit-relate-contract` | 日誌字樣、正則與 report 鍵對實際產出;真 LMDB 上兩輪之完整流程;下游可讀之產物格式、標準於各寫入入口同一判定、上游之變更通知與 ctx 旗標、兩份依賴契約 |
+| 時刻參數 | `unit-relate-time-params` | 接受時刻字串之入口須帶時差(§12〈時刻字串須帶時差〉):不合者任何寫入之前拒收、不改寫資料;子行程於 UTC、台北、紐約(`test/tools/timeZoneProbe.mjs`)同一輸入得同一結果 |
 | 評分 | `unit-relate-bench`、`api-relate-bench-ai` | 評分角色與題組、命令列用法字串為實際可執行之路徑;真 AI(`WK_LIVE_AI=1` 才跑) |
 
 - **固定埠**(≥8000、不隨機):8861 為無人監聽之埠(內建調度層之「整鏈皆敗」)、8862 為本機假 REST、8863 為扣保留之 AI 呼叫之接縫測試(`unit-relate-chain`)之本機假 REST;8864～8869 保留。
@@ -648,7 +666,19 @@ createKnowledgeRelate({
 
 ## 19. 升級注意(行為變更)
 
-### Breaking changes:扣保留之 AI 呼叫改經抓取套件之包裝、判定小組第三席之逐次進門門檻
+### Breaking changes:接受時刻字串之參數與設定須帶時差(`w-knowledge-capture` 1.0.72 起)
+
+依賴下限:`w-knowledge-capture` ^1.0.72、`w-knowledge-summarize` ^1.0.65、`wsemi` ^1.9.99。格式與逐一入口見 §12〈時刻字串須帶時差〉。
+
+- `applyEdgeStockFix`:`opt.at`(未給時之時鐘值亦同)省略偏移或只給日期者改為拋錯,不改寫任何資料(修前依主機時區解讀;抓取套件升版後若不先驗,會先改寫邊、到待判期限處才逐件失敗)。
+- `readEdgeStockLedger`:`opt.since` 須帶時差(代號、只給日期、省略偏移皆拋)。
+- `restoreNote`(非預演)、`restoreEdge`／`revertEdgeRevision`(`apply`)、`maintainRelations`(交覆核時):時鐘值或 `nowIso` 不帶時差者於任何寫入前拋。`restoreNote` 之筆記待判改於寫 md 之前登錄。
+- `queueConflictCheck`／`queueEdgeReview`／`queueConflictProposal`、`relateHoldDeadlineOf`:不帶時差之 `at` 拋 `RangeError`(抓取套件)。
+- `edgesByProvenance`:`since`／`until` 改依抓取套件之判準——不存在之日期、24 時、1～2 位小數不再收;已存之 `produced.at` 不帶時差者,有時刻條件時不符、無條件時排序殿後(修前依主機時區解讀)。
+- 設定 `relate.standards.edgeReview.deadline`:時刻寫法須帶時差(省略偏移、`+hhmm`、缺秒、不存在之日期於建構期拋);曆日 `YYYY-MM-DD` 照收。
+- 自訂時鐘 `cfg.clock.iso8()` 不帶時差者建構期拋(抓取套件)。
+
+### 前次:扣保留之 AI 呼叫改經抓取套件之包裝、判定小組第三席之逐次進門門檻
 
 - **移除具名匯出 `reservedCallOf`、`chainStepMsOf`、`callTimeoutMsOf`(不留相容層)**:扣保留之 AI 呼叫(正向、反向、輪巡、重評、既有邊覆核、衝突核對;12 種段／席別)改經抓取套件之 `reservedAiCallOf`(進門判定、鏈內續派判停、`budgetMs` 與扣保留之剩餘取小),一次呼叫之估計改用抓取套件之 `captureCallMsOf`——本套件不再另有一份。自行引用上述三名者,改自 `w-knowledge-capture` 取 `reservedAiCallOf`(`reservedCallOf(ask, sub, firstMs)` → `reservedAiCallOf(ask, sub, { firstMs })`)、`aiChainStepMsOf`、`captureCallMsOf`。替換時之差異:①新包裝**不為 async**——進門不足回 resolve 之 Promise,否則原樣回傳 `ask` 之回傳值,`ask` 同步拋出即同步外傳(舊包裝一律回 Promise、同步拋出轉為 rejected),依賴 `.catch()` 收同步錯誤者須自行包 `async`;②呼叫端給之 `shouldStop` 與鏈內判停取「或」、`budgetMs` 與扣保留之剩餘取小(舊包裝一律覆寫這兩項),`startMs` 為新增之逐次進門門檻(不轉交);③建構時參數不合(`ask` 非函數、閘缺 `shouldStop`／`remainingMs`、`firstMs` 非非負有限數)同步拋出;④門檻之取值見下兩項。
 - **段之開工門檻計入席位 `timeoutMs` 與 `ai.extraProviders` 條目自帶之逾時**:取值序為 席位 `timeoutMs` → `ai.providerTimeouts[席位之 use]` → `ai.extraProviders` 同 id 條目之 `timeoutMs` → `ai.timeoutMs` → 300000(修前只取 `ai.providerTimeouts`／`ai.timeoutMs`,與轉接層實際之首家逾時不符)。席位給了 `timeoutMs` 者,整段延後之判定、每頁／每輪開工前之守門與每次呼叫之進門門檻隨之改變(較短者較早開工;較長者較晚)。
