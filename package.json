@@ -1,17 +1,18 @@
 {
   "name": "w-knowledge-relate",
-  "version": "1.0.68",
+  "version": "1.0.69",
+  "description": "通用知識關聯之管線:關聯建立擴充、變更調整與兩端投影",
   "main": "dist/w-knowledge-relate.umd.js",
   "dependencies": {
-    "w-knowledge-capture": "^1.0.76",
-    "w-knowledge-summarize": "^1.0.69",
-    "wsemi": "^1.9.106"
+    "w-knowledge-capture": "^1.0.77",
+    "w-knowledge-summarize": "^1.0.70",
+    "wsemi": "^1.9.107"
   },
   "devDependencies": {
-    "w-data-pipeline": "^1.0.75",
-    "w-dispatch-ai": "^1.0.143",
-    "w-orm-lmdb": "^1.0.105",
-    "w-package-tools": "^1.1.36"
+    "w-data-pipeline": "^1.0.76",
+    "w-dispatch-ai": "^1.0.144",
+    "w-orm-lmdb": "^1.0.106",
+    "w-package-tools": "^1.1.37"
   },
   "scripts": {
     "test": "mocha --parallel \"test/*.test.mjs\" --timeout 180000",
@@ -26,7 +27,13 @@
     "tool",
     "knowledge",
     "relate",
-    "nodejs"
+    "nodejs",
+    "知識關聯",
+    "知識圖譜",
+    "知識庫",
+    "knowledge graph",
+    "relation",
+    "markdown"
   ],
   "author": "yuda-lyu(semisphere)",
   "license": "MIT"
