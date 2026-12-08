@@ -1,11 +1,11 @@
-# 現況（w-knowledge-relate）— 2026-12-04
+# 現況（w-knowledge-relate）— 2026-12-08
 
 > 只記現況，不寫過程（過程在 `../exp/`）。接續工作先讀本檔；完成一項功能或結束一輪工作即更新。
 > **路徑基準**：原始碼在 `src/`，本檔所列檔案路徑除已標 `src/`、`test/`、`toolg/` 者外皆相對 `src/`。
 
 ## 身分與位置
 
-- npm 套件 `w-knowledge-relate`（`package.json` 版本 1.0.63）；主入口 `src/WKnowledgeRelate.mjs`（具名匯出與預設匯出同一組，282 名）、總組裝 `createKnowledgeRelate`、執行期件 `createRelateRuntime`、物件 `relateObject.mjs`；`main` 指 `dist/w-knowledge-relate.umd.js`。
+- npm 套件 `w-knowledge-relate`（`package.json` 版本 1.0.63）；主入口 `src/WKnowledgeRelate.mjs`（只有具名匯出，282 名；無 default，鐵則 13）、總組裝 `createKnowledgeRelate`、執行期件 `createRelateRuntime`、物件 `relateObject.mjs`；`main` 指 `dist/w-knowledge-relate.umd.js`。
 - 佈局：`src/`（根層 5 檔＋`bench/ core/ domain/ ops/ stages/ standards/ stores/`）、`test/`、`toolg/`、`g.mjs`（離線範例）、`模型評比.csv`；不設 `exports`／`files`、不提供 `.npmignore`（npm 包＝git 版控內容，`sgud/` 與 `test/tools/` 隨包）。
 - 依賴：`w-knowledge-capture` ^1.0.72（其 AI 調度層須 `w-dispatch-ai` 1.0.86 起；經 `src/core/capturePackage.mjs`，含扣保留之 AI 呼叫之包裝 `reservedAiCallOf`、一次呼叫之估計 `captureCallMsOf`、時刻判準 `msOfTimeTZ`／`msOfTimeTZParam`；指定詞 `w-knowledge-capture/src/WKnowledgeCapture.mjs`；1.0.12 起提供產出鏈共用件與各段 `ctx.stamp`）、`w-knowledge-summarize` ^1.0.65（經 `src/core/summarizePackage.mjs`；指定詞 `w-knowledge-summarize/src/WKnowledgeSummarize.mjs`；測試橋接取其 `test/tools/`）、`wsemi` ^1.9.99；dev：`w-data-pipeline`、`w-dispatch-ai` ^1.0.138、`w-orm-lmdb`（測試用）、`w-package-tools`（編譯與文件工具）。
 - 被誰用：下游經各自之埠，以 `w-knowledge-relate/src/…` 與 `w-knowledge-relate/test/tools/…` 深層路徑取本套件之件。
@@ -16,7 +16,7 @@
 | 項 | 狀態 |
 |---|---|
 | 層序 | `core ← stores ← standards ← { stages, ops }`（REL-15；`unit-relate-package` 守門） |
-| 編譯 | `node toolg/gDistRollup.mjs` 產 `dist/w-knowledge-relate.umd.js`；external／globals 自 `src/WKnowledgeRelate.mjs` 之 import 圖盤點（原則見檔頭）；`require` 載入之具名匯出與主入口（ESM）同一組；兩條固有警告（主入口同時具名與預設匯出、UMD 依賴 node 內建模組）不處理 |
+| 編譯 | `node toolg/gDistRollup.mjs` 產 `dist/w-knowledge-relate.umd.js`；external／globals 自 `src/WKnowledgeRelate.mjs` 之 import 圖盤點（原則見檔頭）；`require` 載入之具名匯出與主入口（ESM）同一組；主入口無 `export default`（鐵則 13；2026-12-08，未發布）；固有警告（UMD 依賴 node 內建模組）不處理 |
 | 文件 | `jsdoc -c .jsdoc` 與 `toolg/gDocsExams.mjs`、`toolg/genDocsDist.mjs` 皆成功；`src/` 匯出函數 191 個，說明、`@param`、`@returns`、`@example` 皆 191/191，匯出常數 77/77 有 JSDoc |
 | 發布面 | 無 `.npmignore`；`npm pack --dry-run` 清單含 `sgud/` 與 `test/tools/`、不含 `CLAUDE*.md`、`tmp/`、`test/_tmp/`（`unit-relate-package` ②〈發布面〉〈打包清單〉守） |
 | 範例 | `g.mjs` 離線可執行（不連網、不呼叫真 AI），輸出與檔末 `// =>` 逐行相符，README 之 Example 含其全文（`unit-relate-package` ② 守） |
@@ -25,6 +25,7 @@
 
 | 日期 | 項 | 結果 |
 |---|---|---|
+| 2026-12-08 | 主入口去掉 `export default`（鐵則 13；`composeNamespaces` 保留作載入期檢查；測試與 `g.mjs` 改 `import * as`）後全套（`npm test`） | **672 ✓、0 ✗、4 pending**（改前 671 ✓；增 1 案＝載入期檢查之涵蓋）；`dist/`、`docs/` 未重產 |
 | 2026-11-02 | 結構整理後全套（`npm test`）：原始碼移入 `src/`、補根目錄檔與 `toolg/`、`package.json` 依賴對齊、JSDoc 補齊、README 標頭與 Example、命令列用法字串改實際路徑、`sgud/` 改套件角度 | **551 ✓、0 ✗、4 pending**（pending 皆為 `api-relate-bench-ai` 四角色，未設 `WK_LIVE_AI=1` 不發真實請求）；整理前 548 ✓、0 ✗、4 pending（新增〈打包清單〉〈範例 g.mjs〉〈命令列用法為實際路徑〉三案） |
 | 2026-11-05 | 正向段亦扣保留時間（REL-18）後全套（`npm test`）；新增 `unit-relate-forward-reserve` 15 案，對正向段保留邏輯植入 19 個變異皆被殺；既有保留時間案 4 案之環境改為正向席首家逾時短於被測段之（斷言不變） | **567 ✓、0 ✗、4 pending**（pending 同上）；新測試首版 13 案對修前碼 12 紅、1 綠（未注入保留之行為不變案），後補 2 案（池空不報停止、`opt.rounds` 打錯不被吞）以變異驗證；`dist/`、`docs/` 未重產（發布時自動產製） |
 | 2026-11-08 | 撤回（`revertEdgeRevision`）改為撤銷該次改寫所留之產出鏈（REL-19〈撤回與撤銷〉）後全套（`quiet-run --lock`）：`unit-flow-provenance` 之撤回案改為三段帳各三案（改寫前帶產出鏈／改寫前無／舊帳列）＋判不了＋無須動，`unit-relate-provenance` 加撤銷共用件之單元；對 25 種變異（含「仍追加 null 紀錄」「不退歷史」）逐一跑兩個新檔 | **630 ✓、0 ✗、4 pending**（前次 614；增 16）；行為測試對本輪改動前之工作樹 11 ✗、21 ✓；25 種變異全數被殺（0 存活）；入口具名匯出 278 → 283 |

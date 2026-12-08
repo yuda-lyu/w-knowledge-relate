@@ -22,7 +22,7 @@ import { stageRelate } from '../src/stages/relateStage.mjs'
 import { relateAiCallOf } from '../src/stages/relateAiCall.mjs'
 import * as RelateAiCallNs from '../src/stages/relateAiCall.mjs'
 import * as RelateSettingsNs from '../src/core/relateSettings.mjs'
-import WKnowledgeRelate from '../src/WKnowledgeRelate.mjs'
+import * as WKnowledgeRelate from '../src/WKnowledgeRelate.mjs'
 
 let TMP = ''
 const clock = genClockTZ('Asia/Taipei')

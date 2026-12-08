@@ -1,5 +1,5 @@
 import fs from 'fs'
-import WKnowledgeRelate from './src/WKnowledgeRelate.mjs'
+import * as WKnowledgeRelate from './src/WKnowledgeRelate.mjs'
 
 
 let { createKnowledgeRelate } = WKnowledgeRelate

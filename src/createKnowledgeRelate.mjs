@@ -2,7 +2,7 @@
 //
 // ════════════════ 套件用法 ════════════════
 //
-//   import W from 'w-knowledge-relate/src/WKnowledgeRelate.mjs'
+//   import * as W from 'w-knowledge-relate/src/WKnowledgeRelate.mjs'
 //   const flow = W.createKnowledgeRelate({ workDir: 'c:/my-kb', data: { vocab: { domain: '天文學' } } })
 //   await flow.run()
 //

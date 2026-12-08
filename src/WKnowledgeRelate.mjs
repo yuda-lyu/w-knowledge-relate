@@ -1,11 +1,12 @@
 // WKnowledgeRelate.mjs — 主入口:通用知識關聯套件
 //
 // 安裝即用(僅 workDir 必填);設定、詞彙、提示詞皆有通用預設,安裝方逐鍵覆寫即可收斂到自己的主題。
-// 全部積木具名匯出,並預設匯出同一物件——安裝方依自己的管線自由組裝,不需改套件。
+// 全部積木具名匯出(無 default:建置入口 default 與具名混用即建置失敗)——安裝方依自己的管線自由組裝,不需改套件;
+//   整組以 import * as 取用(以套件名經 dist 之 UMD 取用者得同一組)。
 //
-// 【匯出單一來源:模組清單】各公開模組於下方各列一次「命名空間匯入＋export *」;預設匯出物件由同一組命名空間合成,
-//   具名匯出與預設物件必然同一組名稱(不另手寫名稱清單——三處各寫一份必然漂移)。
-// 【名稱衝突即拋】兩模組匯出同名而不同實體時,export * 會靜默剔除該名(以具名匯入取用時才爆),故載入時即檢查並拋錯(合成之規則取抓取套件之
+// 【匯出單一來源:模組清單】各公開模組於下方各列一次「命名空間匯入＋export *」;同一組命名空間列入 NAMESPACES 供載入期重名檢查,
+//   兩者必然同一組模組(不另手寫名稱清單——各寫一份必然漂移)。
+// 【名稱衝突即拋】兩模組匯出同名而不同實體時,export * 會靜默剔除該名(以具名匯入取用時才爆),故載入時即檢查並拋錯(檢查之規則取抓取套件之
 //   composeNamespaces,四套件同一份)。
 // 【不轉出抓取與摘要套件之件】core/capturePackage.mjs(抓取埠)與 core/summarizePackage.mjs(摘要埠)為取用兩套件之單一匯入點,
 //   不是本套件之公開模組;抓取與摘要之件(含待判之列表、逾期、要求重試、豁免等處置 API)請自其套件取用。
@@ -120,7 +121,7 @@ export * from './bench/relateBench.mjs'
 export * from './bench/cli.mjs'
 
 /**
- * 公開模組之命名空間(預設匯出物件之來源;與上方 export * 為同一組模組)
+ * 公開模組之命名空間(載入期重名檢查之對象;與上方 export * 為同一組模組)
  *
  * @type {Array}
  */
@@ -149,12 +150,13 @@ const NAMESPACES = [
  *    (planEdgeStockFix 等)、衝突核對與既有邊覆核之判定小組,供測試與維運檢查功能是否正常
  * ⑥ 免費 AI 能力評分:四角色(關聯、重評、衝突核對、既有邊覆核)以正式提示詞量模型(runRelateBench、runRelateBenchCli)
  *
- * @returns {Object} 回傳套件物件,含 createKnowledgeRelate、createRelateObject、createRelateRuntime、子階段工廠(stage*)、mw 積木(mw*)、
- *     設定預設(resolveRelateSettings、RELATE_*)、詞彙(resolveRelateVocab 等)、domain 工廠、檢定標準、存量掃描與處置、維運件、
- *     AI 能力評分與日誌契約等(與具名匯出同一組)
- * @throws {Error} 兩個公開模組匯出同名而不同實體時於載入期拋出
+ * 本入口只有具名匯出(無 default):createKnowledgeRelate、createRelateObject、createRelateRuntime、子階段工廠(stage*)、mw 積木(mw*)、
+ * 設定預設(resolveRelateSettings、RELATE_*)、詞彙(resolveRelateVocab 等)、domain 工廠、檢定標準、存量掃描與處置、維運件、
+ * AI 能力評分與日誌契約等。兩個公開模組匯出同名而不同實體時,本入口於載入期拋出 Error。
+ *
+ * @namespace WKnowledgeRelate
  * @example
- * import WKnowledgeRelate from 'w-knowledge-relate/src/WKnowledgeRelate.mjs'
+ * import * as WKnowledgeRelate from 'w-knowledge-relate/src/WKnowledgeRelate.mjs'
  *
  * //零注入:僅 workDir 必填(金鑰放 workDir/.env;預設 AI 席位為免金鑰之免費模型)
  * let flow = WKnowledgeRelate.createKnowledgeRelate({
@@ -164,7 +166,6 @@ const NAMESPACES = [
  * let report = await flow.run() //關聯一輪, 兩端 md 之關聯章與 my-kb/knowledge/relations 之總覽隨之更新, 結束後寫 log/<day>/<stamp>-run.json
  * console.log(report.ok)
  */
-const WKnowledgeRelate = composeNamespaces('WKnowledgeRelate', NAMESPACES)
 
-
-export default WKnowledgeRelate
+//載入期重名檢查(回傳值不用):export * 遇同名而不同實體會靜默剔除該名,由此呼叫於載入時拋錯
+composeNamespaces('WKnowledgeRelate', NAMESPACES)

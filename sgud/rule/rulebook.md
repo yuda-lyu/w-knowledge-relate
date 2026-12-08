@@ -45,6 +45,7 @@ GEN-23 為使用端之派工規範，本套件不收（無此號）；STD-05、1
     - 已套：`standards/stockFix.applyEdgeStockFix`（`opt.at`、時鐘值）、`readEdgeStockLedger` 之 `since`（由抓取套件驗）、`ops/noteOps` 之 `restoreNote`（非預演）／`restoreEdge`／`revertEdgeRevision`（apply）之 `deps.clock.iso8()`、`restoreNote` 之還原閘 `hold` 先於寫 md、`stages/relateMaintain.maintainRelations` 之 `nowIso`（交覆核時）、`ops/provenanceOps.edgesByProvenance` 之 `since`／`until` 與已存 `produced.at`、`core/relateSettings` 之 `dateOrEmpty`（曆日或帶時差）、`standards/edgeQueue` 三支登錄與 `stores/relateHolds.relateHoldDeadlineOf`（抓取套件之 `holdDeadlineOf` 拋）、自訂 `cfg.clock`（抓取套件建構期驗）。
     - 刻意不套：只寫入不解讀者（`planEdgeStockFix`／`rollbackEdgeStockFix` 之 `opt.at`、`deleteNote`／`undoDeleteNote`／`pruneDangling`／`reevalBaseline` 之時鐘值、`makeEdge`／`retireEdge`／`rewriteEdge` 之時刻）；讀本套件自寫之持久欄位而以 `Date.parse` 比較者（`noteOps` 之 `later`／`lastRevisionOf`、`relateHolds.waiverCoversEdge`、`relateLedgers.recentReevalRetiredIds`、`edgeProvenance.producedUndoPlanOf`）；各子階段（不經總組裝而自備時鐘者，README §12 載明）。
     - 盤點：`git grep -nE "Date\.parse\(" -- src`（命中只可為上列持久欄位與 `relateStage` 之內部時鐘值）、`git grep -nE "relateHoldDeadlineOf\(" -- src`（每一呼叫之上游若有先於它之寫入，起點須於寫入前已驗）。守門：`test/unit-relate-time-params.test.mjs`（含子行程多時區）。
+13. **建置入口只用具名匯出**（對應 w-package-tools R29：`umd`／`iife`／`cjs`／`amd` 之入口同時有 default 與具名匯出即建置失敗）：主入口不得有 `export default`（整組以 `import * as` 取用；以套件名經 UMD 取用者得同一組）；`composeNamespaces('WKnowledgeRelate', NAMESPACES)` 仍須於模組頂層呼叫作載入期重名檢查（回傳值不用），`NAMESPACES` 與 `export *` 為同一組模組。守門：`unit-relate-entry`。
 
 ## 盤點指令與判準
 
@@ -57,6 +58,7 @@ GEN-23 為使用端之派工規範，本套件不收（無此號）；STD-05、1
 | 按需引入 | `git grep -nE "from 'lodash-es'" -- src toolg g.mjs`、`git grep -nE "from 'wsemi'" -- src toolg g.mjs`、`git grep -nE "from 'node:" -- src toolg g.mjs` | 三條皆無輸出 |
 | 編譯 | `node toolg/gDistRollup.mjs` 後以 `require` 載入 `dist/w-knowledge-relate.umd.js`，具名匯出鍵與型別須同主入口（ESM）之具名匯出 | exit 0；載入不拋；鍵集相同 |
 | 文件 | `node node_modules/jsdoc/jsdoc.js -c .jsdoc`、`node toolg/gDocsExams.mjs`、`node toolg/genDocsDist.mjs` | 皆 exit 0；JSDoc 覆蓋 100%（匯出函數之說明、`@param`、`@returns`、`@example`） |
+| 入口匯出形式（鐵則 13） | `git grep -n "export default" -- src/WKnowledgeRelate.mjs` | 0 筆 |
 | 下游回歸 | 下游套件全套＋使用端全套 | 0 失敗 |
 
 ## 測試清單（`test/`）

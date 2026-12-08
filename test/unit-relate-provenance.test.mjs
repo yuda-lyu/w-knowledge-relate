@@ -549,14 +549,13 @@ describe('unit-relate-provenance', function() {
             assert.deepEqual([g.nodes, g.updatedAt], [off.nodes, off.updatedAt])
         })
 
-        it('設定 relate.graphProduced:預設 false、型別為布林(非布林於啟動期拋);入口匯出與預設匯出皆含新件', () => {
+        it('設定 relate.graphProduced:預設 false、型別為布林(非布林於啟動期拋);入口匯出含新件', () => {
             assert.equal(RELATE_DEFAULT.graphProduced, false)
             assert.equal(resolveRelateSettings({}).relate.graphProduced, false)
             assert.equal(resolveRelateSettings({ relate: { graphProduced: true } }).relate.graphProduced, true)
             assert.throws(() => resolveRelateSettings({ relate: { graphProduced: 'y' } }), /graphProduced/)
             for (const n of ['edgesByProvenance', 'createEdgeProvenance', 'stampEdge', 'voteOfVerdict', 'relateSeatPathOf', 'EDGE_PRODUCED_STAGES', 'producedFieldsOf', 'withProducedRestored', 'producedUndoPlanOf', 'PRODUCED_UNDO_WHY']) {
                 assert.equal(typeof entry[n] !== 'undefined', true, `具名匯出 ${n}`)
-                assert.equal(entry.default[n], entry[n], `預設匯出同一實體 ${n}`)
             }
         })
     })
