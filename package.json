@@ -1,16 +1,16 @@
 {
   "name": "w-knowledge-relate",
-  "version": "1.0.81",
+  "version": "1.0.82",
   "description": "通用知識關聯之管線:關聯建立擴充、變更調整與兩端投影",
   "main": "dist/w-knowledge-relate.umd.js",
   "dependencies": {
-    "w-knowledge-capture": "^1.0.91",
-    "w-knowledge-summarize": "^1.0.82",
+    "w-knowledge-capture": "^1.0.92",
+    "w-knowledge-summarize": "^1.0.83",
     "wsemi": "^1.9.113"
   },
   "devDependencies": {
     "w-data-pipeline": "^1.0.84",
-    "w-dispatch-ai": "^1.0.154",
+    "w-dispatch-ai": "^1.0.155",
     "w-orm-lmdb": "^1.0.114",
     "w-package-tools": "^1.1.40"
   },
