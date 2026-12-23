@@ -4,11 +4,14 @@
 // 執行:自套件根 node <mocha> test/unit-relate-edges.test.mjs(真 LMDB 暫存 test/_tmp/relate-edges-<pid>,測完即刪)
 
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import WOrm from 'w-orm-lmdb/src/WOrmLmdb.mjs'
 import W from 'w-data-pipeline/src/WDataPipeline.mjs'
-import { memStore, removeRoots } from './tools/captureForTest.mjs'
+import { memStore, removeRoots, lexSource, namedImportsOf } from './tools/captureForTest.mjs'
 import { tmpRoot } from './tools/relateTestKit.mjs'
-import { sha1 } from '../src/core/capturePackage.mjs'
+import { sha1, canonOf } from '../src/core/capturePackage.mjs'
 import { edgeId, makeEdge, typeRankOf, compareProposals, sameEdge, mergeEdge, reviseEdge, renameEdgeTypes, createMutex, writeEdge, persistEdge, buildAdjacency, addToAdjacency, removeFromAdjacency, conflictNeighborsOf, generationMismatchOf } from '../src/stores/edgeStore.mjs'
 
 const VOCAB = { relationTypes: ['前置概念', '延伸深化', '互補搭配', '衝突或反例', '實作範例'], conflictType: '衝突或反例', fallbackType: '互補搭配' }
@@ -35,6 +38,16 @@ describe('unit-relate-edges', function() {
         assert.equal(edgeId('乙-1', '甲-1'), edgeId('甲-1', '乙-1'))
         const old = { id: sha1('b|a'), from: 'b', to: 'a' } // 舊世代:有序對 sha1(from|to)
         assert.equal(generationMismatchOf([P('a', 'b', C, 'x'), P('b', 'a', C, 'x'), old]), 1)
+    })
+
+    it('sameEdge:逐欄相等之判準為抓取套件之 canonOf(各樣本逐對同結論);本檔不另寫正規化字串(無 JSON.stringify,經匯入點取 canonOf)', () => {
+        const vals = [{}, { a: 1 }, { a: 1, b: undefined }, { b: 2, a: 1 }, { a: 1, b: 2 }, { a: [1, 2] }, { a: [2, 1] }, { a: [] }, { a: null }, { a: { y: 1, x: [{ q: 1, p: 2 }] } }, { a: { x: [{ p: 2, q: 1 }], y: 1 } }]
+        for (const a of vals) for (const b of vals) assert.equal(sameEdge(a, b), canonOf(a) === canonOf(b), `${JSON.stringify(a)} 對 ${JSON.stringify(b)}`)
+        assert.deepEqual([sameEdge({ a: 1, b: 2 }, { b: 2, a: 1 }), sameEdge({ a: 1 }, { a: 1, b: undefined }), sameEdge({ a: [1, 2] }, { a: [2, 1] }), sameEdge({}, null), sameEdge(null, null)], [true, true, false, false, false], '鍵序不計、undefined 之鍵略過、陣列保序、非物件恆否')
+        assert.deepEqual([sameEdge({ a: [undefined] }, { a: [] }), sameEdge({ a: [undefined, 1] }, { a: [null, 1] })], [false, true], '陣列之洞與 undefined 計為 null(同 JSON),不當成沒有該元素')
+        const src = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'stores', 'edgeStore.mjs'), 'utf8')
+        assert.ok(namedImportsOf(src).some((x) => x.name === 'canonOf' && x.spec === '../core/capturePackage.mjs'), '經匯入點取 canonOf')
+        assert.doesNotMatch(lexSource(src).skeleton, /\bJSON\s*\.\s*stringify\b/, '不另寫一份正規化字串')
     })
 
     it('typeRankOf:衝突第一、fallbackType 殿後、其餘依 relationTypes 列序;不在清單者最後(同序)', () => {

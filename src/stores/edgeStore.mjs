@@ -27,7 +27,7 @@ import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import pmKeyMutex from 'wsemi/src/pmKeyMutex.mjs'
-import { sha1, strOf, cmp } from '../core/capturePackage.mjs'
+import { sha1, strOf, cmp, canonOf } from '../core/capturePackage.mjs'
 import { stampEdge } from './edgeProvenance.mjs'
 
 /** 寫入互斥之鍵(本套件只序列化一種資源——邊集合;wsemi 之 pmKeyMutex 依鍵排隊,本套件以固定鍵包裝為單一互斥) */
@@ -155,18 +155,6 @@ export function compareProposals(a, b, rank) {
 }
 
 /**
- * 物件之正規化字串(鍵排序,陣列保序;比對用——JSON.stringify 受鍵序影響)
- *
- * @param {*} v 輸入值
- * @returns {String} 回傳正規化字串
- */
-function canon(v) {
-    if (isarr(v)) return `[${v.map(canon).join(',')}]`
-    if (isobj(v)) return `{${Object.keys(v).filter((k) => v[k] !== undefined).sort().map((k) => `${JSON.stringify(k)}:${canon(v[k])}`).join(',')}}`
-    return JSON.stringify(v)
-}
-
-/**
  * 兩邊是否逐欄相同(鍵序無關)
  *
  * @param {Object} a 輸入邊
@@ -177,7 +165,7 @@ function canon(v) {
  * // => true false false
  */
 export function sameEdge(a, b) {
-    return isobj(a) && isobj(b) && canon(a) === canon(b)
+    return isobj(a) && isobj(b) && canonOf(a) === canonOf(b)
 }
 
 /**
@@ -223,12 +211,12 @@ export function mergeEdge(stored, incoming, o = {}) {
     // 完整全序取該身分之最優代表;只升不改模式保留庫內現值(來者同身分之較早提案不改寫)
     let win = allow ? best.get(winKey) : winner
     // 浮上之 history 條目(非雙方現值)再驗(檔頭【history 浮上再驗】):不過 → 該身分以勝方提案本身為代表,未過者不升任
-    const surfaced = canon(win) !== canon(ip) && canon(win) !== canon(sp)
+    const surfaced = canonOf(win) !== canonOf(ip) && canonOf(win) !== canonOf(sp)
     const surfaceRejected = surfaced && typeof o.admit === 'function' && !o.admit(win)
     if (surfaceRejected) win = winner
     const history = historyOf(best, winKey, rank)
     const { history: _h, ...rest } = stored
-    const winnerIsStored = canon(win) === canon(sp)
+    const winnerIsStored = canonOf(win) === canonOf(sp)
     const edge = {
         ...rest,
         ...win,
@@ -237,7 +225,7 @@ export function mergeEdge(stored, incoming, o = {}) {
         updatedAt: winnerIsStored ? edgeTimeOf(stored) : edgeTimeOf(incoming),
     }
     // reasonCut 隨現值走(檔頭【理由截短之明示】):現值為庫內現值 → 沿用;為來者 → 取來者;浮上之 history 條目 → 0
-    withCut(edge, stored, winnerIsStored ? cutOf(stored) : (canon(win) === canon(ip) ? cutOf(incoming) : 0))
+    withCut(edge, stored, winnerIsStored ? cutOf(stored) : (canonOf(win) === canonOf(ip) ? cutOf(incoming) : 0))
     const visibleChanged = ['from', 'to', 'type', 'reason'].some((k) => edge[k] !== strOf(stored[k]))
     return { edge, changed: !sameEdge(edge, stored), visibleChanged, created: false, upgradedToConflict: incomingWins && inConflict && !storedConflict, surfaceRejected }
 }

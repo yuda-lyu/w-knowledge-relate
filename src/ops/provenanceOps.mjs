@@ -13,6 +13,7 @@ import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
+import isPlainObj from 'wsemi/src/isPlainObj.mjs'
 import { msOfTimeTZ } from '../core/capturePackage.mjs'
 
 /** edgesByProvenance 之查詢鍵(白名單) */
@@ -30,7 +31,7 @@ const STAGE_RE = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/
  */
 function queryOf(q) {
     if (q === undefined || q === null) q = {}
-    if (!isobj(q)) throw new Error('invalid query: must be a plain object')
+    if (!isPlainObj(q)) throw new Error('invalid query: must be a plain object') // 類別實例與 Object.create(…):承自原型之條件不入下行未知鍵之檢查,誤拼時會放寬成全部
     for (const k of Object.keys(q)) {
         if (!PROVENANCE_QUERY_KEYS.includes(k)) throw new Error(`invalid query.${k}: unknown key`)
     }

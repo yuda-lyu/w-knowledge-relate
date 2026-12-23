@@ -1,4 +1,4 @@
-# 現況（w-knowledge-relate）— 2026-12-08
+# 現況（w-knowledge-relate）— 2026-12-24
 
 > 只記現況，不寫過程（過程在 `../exp/`）。接續工作先讀本檔；完成一項功能或結束一輪工作即更新。
 > **路徑基準**：原始碼在 `src/`，本檔所列檔案路徑除已標 `src/`、`test/`、`toolg/` 者外皆相對 `src/`。
@@ -25,6 +25,7 @@
 
 | 日期 | 項 | 結果 |
 |---|---|---|
+| 2026-12-24 | 邊之逐欄比對改用抓取套件之 `canonOf`（REL-04）、評分之回覆欄取所採之票（STD-27）後單跑受影響之測試檔 | 17 檔 **370 ✓、0 ✗、0 pending**（逐檔依序跑，含 `unit-relate-package`、`-edges`、`-bench`、`-delete`、`-stage`、`-conflictcheck`、`-edgereview`）；全套未跑；`dist/`、`docs/` 未重產 |
 | 2026-12-08 | 主入口去掉 `export default`（鐵則 13；`composeNamespaces` 保留作載入期檢查；測試與 `g.mjs` 改 `import * as`）後全套（`npm test`） | **672 ✓、0 ✗、4 pending**（改前 671 ✓；增 1 案＝載入期檢查之涵蓋）；`dist/`、`docs/` 未重產 |
 | 2026-11-02 | 結構整理後全套（`npm test`）：原始碼移入 `src/`、補根目錄檔與 `toolg/`、`package.json` 依賴對齊、JSDoc 補齊、README 標頭與 Example、命令列用法字串改實際路徑、`sgud/` 改套件角度 | **551 ✓、0 ✗、4 pending**（pending 皆為 `api-relate-bench-ai` 四角色，未設 `WK_LIVE_AI=1` 不發真實請求）；整理前 548 ✓、0 ✗、4 pending（新增〈打包清單〉〈範例 g.mjs〉〈命令列用法為實際路徑〉三案） |
 | 2026-11-05 | 正向段亦扣保留時間（REL-18）後全套（`npm test`）；新增 `unit-relate-forward-reserve` 15 案，對正向段保留邏輯植入 19 個變異皆被殺；既有保留時間案 4 案之環境改為正向席首家逾時短於被測段之（斷言不變） | **567 ✓、0 ✗、4 pending**（pending 同上）；新測試首版 13 案對修前碼 12 紅、1 綠（未注入保留之行為不變案），後補 2 案（池空不報停止、`opt.rounds` 打錯不被吞）以變異驗證；`dist/`、`docs/` 未重產（發布時自動產製） |

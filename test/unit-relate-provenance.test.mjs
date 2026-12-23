@@ -416,7 +416,7 @@ describe('unit-relate-provenance', function() {
             for (const d of [undefined, null, {}, { stores: {} }, { stores: { relations: {} } }, { stores: { relations: { select: 'x' } } }, 'x']) {
                 assert.equal(await bad(d, {}), 'invalid deps: must be an object with stores.relations (select)')
             }
-            for (const q of ['x', 5, true, [], () => {}]) assert.equal(await bad(deps(), q), 'invalid query: must be a plain object')
+            for (const q of ['x', 5, true, [], () => {}, Object.create({ provder: 'p1' }), Object.create({ provider: 'p1' }), new (class Query {})()]) assert.equal(await bad(deps(), q), 'invalid query: must be a plain object')
             assert.equal(await bad(deps(), { provder: 'p1' }), 'invalid query.provder: unknown key')
             const m = {
                 stamp: [['2026', 123, '', '2026110820000x', {}], 'invalid query.stamp: must be a 14-digit stamp string or null'],

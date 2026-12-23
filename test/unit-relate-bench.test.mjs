@@ -634,6 +634,13 @@ describe('unit-relate-bench', function() {
             assert.deepEqual([same.cls, same.fields.replied], ['keep', 'change→衝突或反例'], '衝突型而理由同現行視同 keep(回覆欄記原樣)')
             assert.equal(v([{ index: 1, verdict: 'KEEP', reason: '' }]).cls, 'keep', '裁決值之寬鬆寫法同正式單票驗證')
             assert.equal(v([{ index: '1', verdict: 'KEEP', reason: '' }]).problem, '回覆無 index 1 之裁決', '編號須為整數(同正式;字串編號不認)')
+            for (const index of ['1', true, [1]]) {
+                const odd = { index, verdict: 'retire', reason: '兩篇只有名稱相同之說明' }
+                const k = v([odd, { index: 1, verdict: 'keep', reason: '' }])
+                assert.deepEqual([k.cls, k.fields.replied], ['keep', 'keep'], `回覆欄取所採之票:${JSON.stringify(index)}`)
+                const x = v([odd, { index: 1, verdict: 'unsure', reason: '材料不足' }])
+                assert.deepEqual([x.cls, x.fields.reason], ['unsure', '材料不足'], `理由取所採之票:${JSON.stringify(index)}`)
+            }
             assert.equal(v([{ index: 2, verdict: 'keep', reason: '' }]).problem, '回覆無 index 1 之裁決')
             assert.equal(v({ index: 1 }).problem, '回覆非 JSON 陣列（object）')
             assert.equal(v([{ index: 1, verdict: 'change', type: '互補搭配', reason: '兩篇可同時成立之說明文字' }]).cls, 'change(非衝突型)')
@@ -675,6 +682,13 @@ describe('unit-relate-bench', function() {
             assert.equal(w([{ index: 2, verdict: 'keep', reason: '' }]).problem, '回覆無 index 1 之裁決')
             assert.equal(w([{ index: 1, verdict: 'Keep', reason: '' }]).cls, 'keep')
             assert.equal(w([{ index: '1', verdict: 'Keep', reason: '' }]).problem, '回覆無 index 1 之裁決', '編號須為整數(同正式)')
+            for (const index of ['1', true, [1]]) {
+                const odd = { index, verdict: 'retire', reason: '兩篇只有字面相同而無共同之機制' }
+                const k = w([odd, { index: 1, verdict: 'keep', reason: '' }])
+                assert.deepEqual([k.cls, k.fields.replied], ['keep', 'keep'], `回覆欄取所採之票:${JSON.stringify(index)}`)
+                const x = w([odd, { index: 1, verdict: 'unsure', reason: '材料不足' }])
+                assert.deepEqual([x.cls, x.fields.reason], ['unsure', '材料不足'], `理由取所採之票:${JSON.stringify(index)}`)
+            }
             assert.equal(w([{ index: 1, verdict: 'keep', reason: '' }, { index: 1, verdict: 'retire', reason: '兩篇只有字面相同而無共同之機制' }]).problem, '同編號 1 之裁決互相矛盾（同正式規則作廢為缺票）')
             assert.equal(w([{ index: 1, verdict: 'keep', reason: '' }, { index: 1, verdict: 'keep', reason: '另一說法' }]).cls, 'keep')
             assert.match(w([{ index: 1, verdict: 'change', type: '不存在', reason }]).problem, /^index 1 之裁決不合格（同正式之單票驗證，缺票）/)

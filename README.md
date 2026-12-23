@@ -937,6 +937,14 @@ createKnowledgeRelate({
 
 - `w-knowledge-relate/src/WKnowledgeRelate.mjs` 只有具名匯出。以原始碼路徑取用整組者改 `import * as W from '…'`;具名匯入之寫法不變。以套件名 `import W from 'w-knowledge-relate'`(UMD)取得整組之寫法不變,惟該物件不再含 `default` 鍵。
 
+### Breaking changes:`edgesByProvenance` 之查詢只收一般物件
+
+- `query` 為 `Object.create(共用條件)`、類別實例等改為 reject(修前收下,而承自原型之條件誤拼時不檢,回傳全部有產出鏈之邊)。
+
+### Breaking changes:評分之回覆欄取所採之票
+
+- `runRelateBench` 之衝突核對、既有邊覆核:回覆欄與不確定者之理由只取編號為整數之項(同正式之讀票)。修前字串、布林、陣列編號之項排在前面時,回覆欄顯示該項而非所採之票;類別、通過與否不變。
+
 ### Breaking changes:接受時刻字串之參數與設定須帶時差(`w-knowledge-capture` 1.0.72 起)
 
 依賴下限:`w-knowledge-capture` ^1.0.72、`w-knowledge-summarize` ^1.0.65、`wsemi` ^1.9.99。格式與逐一入口見 §12〈時刻字串須帶時差〉。
