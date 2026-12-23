@@ -345,7 +345,7 @@ describe('unit-relate-stage', function() {
         delete d.ctx.deps.reserveMs
         assert.equal((await d.run()).detail.reverseDeferred, false, '皆未給 → 不保留')
         // 不合者於本段開工時拋錯:正向段先開工,故字樣為正向段;反向／輪巡段之字樣由執行器單元案驗(createRelateQueueRunner 之 reserveLabel)
-        await assert.rejects(() => mk().run({ reserveMs: 'abc' }), /關聯正向段之 reserveMs 須為非負毫秒數或 \(ctx\) => 毫秒數，收到 abc/)
+        await assert.rejects(() => mk().run({ reserveMs: 'abc' }), /invalid 關聯正向段之 reserveMs: must be a non-negative number \(milliseconds\)/)
     })
 
     it('關聯物件摘要:「處理 N、關聯 N 條、衝突 N 組（AI N 次）」契約不變;重判、反向、刪除、投影失敗 >0 才附', async () => {
@@ -605,8 +605,8 @@ describe('unit-relate-stage', function() {
                 ctx: e.ctx, settings: e.ctx.deps.settings, opt, domain: DOMAIN, log: e.log, seat: e.ctx.deps.settings.relate.ai, segment: 'rotation', label: '輪巡', reserveLabel: '關聯輪巡段之 reserveMs',
                 call: async () => ({ ok: true, data: [], providerId: 'stub:p', skipped: false, error: '' }), validOf: () => () => true, applyVia: async () => ({}),
             })
-            assert.throws(() => mkRunner({ reserveMs: 'abc' }), /關聯輪巡段之 reserveMs 須為非負毫秒數或 \(ctx\) => 毫秒數，收到 abc/)
-            assert.throws(() => mkRunner({ reserveMs: () => -1 }), /關聯輪巡段之 reserveMs 函數須回傳非負毫秒數，收到 -1/)
+            assert.throws(() => mkRunner({ reserveMs: 'abc' }), /invalid 關聯輪巡段之 reserveMs: must be a non-negative number \(milliseconds\)/)
+            assert.throws(() => mkRunner({ reserveMs: () => -1 }), /invalid 關聯輪巡段之 reserveMs function result: must be a non-negative number \(milliseconds\)/)
             assert.deepEqual(Object.keys(mkRunner({ reserveMs: 0 })), ['run'])
             assert.deepEqual(Object.keys(mkRunner({ reserveMs: () => 1_000 })), ['run'])
         })

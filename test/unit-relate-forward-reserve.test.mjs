@@ -236,9 +236,9 @@ describe('unit-relate-forward-reserve', function() {
     })
 
     it('R11 reserveMs 不合法時之處置與既有段一致:非負毫秒數或 (ctx) => 毫秒數,否則於該段開工時拋錯(正向段字樣)', async () => {
-        await assert.rejects(() => env({ pool: 2 }).run({ reserveMs: 'abc' }), /關聯正向段之 reserveMs 須為非負毫秒數或 \(ctx\) => 毫秒數，收到 abc/)
-        await assert.rejects(() => env({ pool: 2 }).run({ reserveMs: -1 }), /關聯正向段之 reserveMs 須為非負毫秒數或 \(ctx\) => 毫秒數，收到 -1/)
-        await assert.rejects(() => env({ pool: 2 }).run({ reserveMs: () => -5 }), /關聯正向段之 reserveMs 函數須回傳非負毫秒數，收到 -5/)
+        await assert.rejects(() => env({ pool: 2 }).run({ reserveMs: 'abc' }), /invalid 關聯正向段之 reserveMs: must be a non-negative number \(milliseconds\)/)
+        await assert.rejects(() => env({ pool: 2 }).run({ reserveMs: -1 }), /invalid 關聯正向段之 reserveMs: must be a non-negative number \(milliseconds\)/)
+        await assert.rejects(() => env({ pool: 2 }).run({ reserveMs: () => -5 }), /invalid 關聯正向段之 reserveMs function result: must be a non-negative number \(milliseconds\)/)
         const e = env({ pool: 2 })
         await assert.rejects(() => e.run({ reserveMs: 'abc' }))
         assert.deepEqual([e.calls.length, (await poolIds(e)).length], [0, 2], '拋錯前未呼叫 AI、未動池')
