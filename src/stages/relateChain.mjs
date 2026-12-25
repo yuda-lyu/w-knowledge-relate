@@ -202,7 +202,7 @@ export const mwBuildEdges = (opt = {}) => {
             const rejected = results.filter((a) => !a.ok).map((a) => a.reasons.join('、'))
             let fixed = 0
             for (const a of results.filter((x) => x.ok)) {
-                if (a.rescued) ctx.log.info(`關聯：slug 尾碼救回 ${String(a.rel.to).slice(0, 60)} → ${a.edge.to}`)
+                if (a.rescued) ctx.log.info(`關聯：slug 尾碼救回 ${oneline(a.rel.to, 60)} → ${a.edge.to}`)
                 if (a.fixes.length) {
                     fixed++
                     ctx.log.info(`關聯：[[${t.id}]] → [[${a.edge.to}]] 修正後納入（${a.fixes.join('；')}）`)

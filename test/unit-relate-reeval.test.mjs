@@ -24,7 +24,7 @@ import { packIds, unpackIds, reviewEdgesOf, pagesOf, verdictsByIndexOf, verdicts
 import { needsEdgeReview } from '../src/stores/relatedNotes.mjs'
 import { sameEdgeVerdict } from '../src/stores/edgeCheckKit.mjs'
 import { needThird } from '../src/core/summarizePackage.mjs'
-import { holdKey, listHolds, waiveHold, readJsonlRows } from '../src/core/capturePackage.mjs'
+import { defineMw, holdKey, listHolds, waiveHold, readJsonlRows } from '../src/core/capturePackage.mjs'
 import { RS4 } from '../src/stores/conflictCheckPolicy.mjs'
 import { requestRetry } from './tools/captureForTest.mjs'
 import { deleteNote, restoreNote, reevalBaseline, reevalRequeue, restoreEdge, revertEdgeRevision } from '../src/ops/noteOps.mjs'
@@ -728,6 +728,35 @@ describe('unit-relate-reeval', function() {
         const r4 = await e4.run()
         assert.ok(!('reevalPending' in r4.detail), '停用:不計待重評(巡檢不判)')
         assert.ok(!e4.calls.some((x) => x.seg === 'reeval'))
+    })
+
+    it('逐項鏈異常之日誌之篇名至多 60 字(REL-15):恰 60 字者全印,61 字者附「...」', async () => {
+        const boom = defineMw({
+            name: 'boom',
+            handle: async () => {
+                throw new Error('寫入層壞了')
+            },
+        })
+        for (const [id, shown] of [['篇'.repeat(60), '篇'.repeat(60)], ['篇'.repeat(61), `${'篇'.repeat(60)}...`]]) {
+            const e = base({ notes: [{ id, title: '變更篇', knowledgeChangedAt: V }, { id: 'a', title: '甲' }], edges: [E(id, 'a', T0)] })
+            await stageRelate({ callAI: e.callAI, reevalTap: { apply: { before: [boom] } } }).run(e.ctx)
+            assert.deepEqual(e.log.lines.filter((l) => l.includes('關聯重評：逐項鏈異常')), [`WARN 關聯重評：逐項鏈異常[${shown}]：note:寫入層壞了`], e.log.lines.join('\n'))
+        }
+    })
+
+    it('逐項鏈異常之日誌為單行(REL-15):錯誤訊息含換行者壓成一行;另記 tries', async () => {
+        const e = base()
+        const boom = defineMw({
+            name: 'boom',
+            handle: async () => {
+                throw new Error('寫入層壞了\n    at persist (store.mjs:1)\nERROR 這不是一筆記錄')
+            },
+        })
+        await stageRelate({ callAI: e.callAI, reevalTap: { apply: { before: [boom] } } }).run(e.ctx)
+        const lines = e.log.lines.filter((l) => l.includes('關聯重評：逐項鏈異常'))
+        assert.equal(lines.length, 1, e.log.lines.join('\n'))
+        assert.match(lines[0], /^WARN 關聯重評：逐項鏈異常\[n\]：.*寫入層壞了 at persist \(store\.mjs:1\) ERROR 這不是一筆記錄$/)
+        assert.equal((await e.notes.get('n')).reevalTries, 1)
     })
 
     // ─── P3b(2026-10-29 終審 D3):兄弟段與待判生命週期 ───

@@ -150,6 +150,17 @@ describe('unit-relate-gate', function() {
             assert.deepEqual([n.edge.history[0].reason, n.fixes.at(-1)], ['舊理由', 'history 1 筆之型別或理由已正規化'])
         })
 
+        it('理由去多餘空白:換行、Tab、全形空格與連續空白壓成一個空格、去頭尾(不記修正說明);先壓行、後轉正體(連結內含換行者仍認作連結而原樣保留);數字轉文字、null 與未給為空字串;無句界之 250 字原樣保留、有句界者於句界截短', () => {
+            const norm = (reason) => normalizeEdgeProposal({ from: 'a', to: 'b', type: T0, reason }, { resolveType: DOMAIN.resolveType })
+            const L = '甲'.repeat(250)
+            for (const [raw, want] of [[' 甲之訊號\r\n以　乙之\t報酬  為前提\n', '甲之訊號 以 乙之 報酬 為前提'], ['甲之訊號以 [[简体\n后]] 為前提', '甲之訊號以 [[简体 后]] 為前提'], [2026, '2026'], [null, ''], [undefined, ''], [L, L]]) {
+                const r = norm(raw)
+                assert.deepEqual([r.edge.reason, r.fixes, 'reasonCut' in r.edge], [want, [], false], JSON.stringify(raw)?.slice(0, 40))
+            }
+            const cut = norm(`${'甲'.repeat(150)}。\n${'乙'.repeat(100)}`)
+            assert.deepEqual([cut.edge.reason, cut.edge.reasonCut, cut.fixes], [`${'甲'.repeat(150)}。`, 252, ['理由 252 字逾 200，於句界截為 151 字']])
+        })
+
         it('不納入:清單外型別(無對映)、端點不存在、自指、佔位或空泛理由、數字不見於材料、材料不可得而理由含數字(未能判定);與符合度掃描同一判定(checkEdge)', () => {
             const r = (p, m) => gateEdgeProposal(P(p), ctx(m)).reasons.join('；')
             assert.match(r({ type: '互製搭配' }), /^型別「互製搭配」不在清單、亦無改名或別名對映$/, '此前落後備型別(2026-10-04 正式日誌 16 次)')

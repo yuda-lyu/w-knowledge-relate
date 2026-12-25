@@ -19,7 +19,7 @@
 import isarr from 'wsemi/src/isarr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
-import { sha1, cmp, strictTextOf as str } from '../core/capturePackage.mjs'
+import { sha1, cmp, oneline, strictTextOf as str } from '../core/capturePackage.mjs'
 import { PANEL_UNSURE, PANEL_WHY, decidePanel, needThird } from '../core/summarizePackage.mjs'
 import { needsCheck } from '../core/stores/checks.mjs'
 import { edgeTimeOf } from './edgeStore.mjs'
@@ -48,7 +48,7 @@ export const EDGE_VERDICT_MIN_REASON = 10
 export function baseVerdictOf(raw, o = {}) {
     if (!raw || typeof raw !== 'object') return null
     const verdict = str(raw.verdict).toLowerCase()
-    const reason = String(raw.reason ?? '').replace(/\s+/g, ' ').trim()
+    const reason = oneline(raw.reason, null)
     if (verdict === PANEL_UNSURE) return PANEL_UNSURE
     if (verdict === 'keep') return { verdict: 'keep', reason }
     if (verdict === 'retire') return reason.length >= EDGE_VERDICT_MIN_REASON ? { verdict: 'retire', reason } : null

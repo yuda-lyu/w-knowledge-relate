@@ -54,6 +54,81 @@ describe('unit-relate-projection', function() {
         assert.deepEqual([r.related, r.conflicts, r.relatedAt], [['n2', 'n3', 'n3x', 'n4'], ['n4'], '2026-10-03'])
     })
 
+    it('renderRelationSections:兩章之標題與理由為單行(換行、Tab、全形空格與連續空白壓成一個空格、去頭尾);數字照印、null 與未給為空字串、250 字不截', () => {
+        const L = '長'.repeat(250)
+        const TS = { x1: ' 標題\n## 假章\t甲　乙 ', x2: 2026, x3: null, x4: L }
+        const C = VOCAB.conflictType
+        const edges = [
+            { id: 'e1', from: 'n1', to: 'x1', type: C, reason: '理由\r\n- 假項  丙 ', createdAt: '2026-10-04' },
+            { id: 'e2', from: 'n1', to: 'x2', type: C, reason: 37, createdAt: '2026-10-03' },
+            { id: 'e3', from: 'n1', to: 'x3', type: C, reason: null, createdAt: '2026-10-02' },
+            { id: 'e4', from: 'n1', to: 'x4', type: C, reason: L, createdAt: '2026-10-01' },
+            { id: 'e5', from: 'n1', to: 'x5', type: C, createdAt: '2026-09-30' },
+        ]
+        const r = renderRelationSections('n1', edges, (id) => TS[id], cfg)
+        const tails = ['[[x1]] 標題 ## 假章 甲 乙：理由 - 假項 丙', '[[x2]] 2026：37', '[[x3]] ：', `[[x4]] ${L}：${L}`, '[[x5]] ：']
+        assert.deepEqual(r.relLines, tails.map((t) => `- [${C}] → ${t}`))
+        assert.deepEqual(r.conflictLines, tails.map((t) => `- 與 ${t}`))
+    })
+
+    // ── 章之範圍與標題之認法(取自摘要套件;本套件不自寫切章)──
+    describe('章之讀法取自摘要套件', function() {
+
+        const HEAD = '# 筆記一\n\n## 核心知識\n\n- 要點'
+        const EDGES = [E('n1', 'n2', '互補搭配', '2026-10-01', '理由甲')]
+        const CHAPTER = '## 關聯\n\n- [互補搭配] → [[n2]] 筆記二：理由甲'
+        /** 上次投影兩章之雜湊(只有關聯章) */
+        const PROJ = sectionsHashOf(`${HEAD}\n\n${CHAPTER}`)
+        let k = 0
+        /** 寫一篇後連投影 times 次(每次以上次之 projHash 為記錄值);回傳 { raw(原檔), reps, body(去頭尾空白), manualDir } */
+        const projectTimes = (body, times, projHash) => {
+            const file = `${TMP}/sec-${++k}.md`
+            const manualDir = `${TMP}/sec-manual-${k}`
+            writeMd(file, { title: '筆記一', slug: 'n1' }, body)
+            const raw = fs.readFileSync(file)
+            const reps = []
+            let rec = { id: 'n1', file, ...(projHash ? { projHash } : {}) }
+            for (let i = 0; i < times; i++) {
+                const r = projectNote(rec, EDGES, titleOf, { ...cfg, manualDir, stamp: `s${i}` })
+                reps.push(r)
+                rec = { ...rec, projHash: r.projHash }
+            }
+            return { raw, reps, body: readMd(file).body.trim(), manualDir }
+        }
+        const flags = (r) => r.reps.map((x) => [x.changed, x.manual])
+
+        it('程式碼區塊內之「## 關聯」不是投影章:區塊與其後之說明文字全數保留,投影章接在文末;再投影不變', () => {
+            const body = `${HEAD}\n\n\`\`\`md\n## 關聯\n\n- 例\n\`\`\`\n\n區塊後之說明文字`
+            const r = projectTimes(body, 2)
+            assert.equal(r.body, `${body}\n\n${CHAPTER}`)
+            assert.deepEqual(flags(r), [[true, false], [false, false]])
+        })
+
+        it('投影章之後由一級標題起之段落保留,投影章移到其後;不判手改、不另存;再投影不變', () => {
+            const r = projectTimes(`${HEAD}\n\n${CHAPTER}\n\n# 附錄\n\n使用者之段落`, 2, PROJ)
+            assert.equal(r.body, `${HEAD}\n\n# 附錄\n\n使用者之段落\n\n${CHAPTER}`)
+            assert.deepEqual([flags(r), fs.existsSync(r.manualDir)], [[[true, false], [false, false]], false])
+        })
+
+        it('標題縮排 1 至 3 格、井字號後為多個空白或 Tab、以井字號結尾者視為投影章:已投影過之筆記先另存原檔(逐位元組相同)再移除;再投影不變', () => {
+            for (const h of [' ## 關聯', '   ## 關聯', '##  關聯', '##\t關聯', '## 關聯 ##', ' ## ⚠ 衝突與反例']) {
+                const r = projectTimes(`${HEAD}\n\n${h}\n\n- 使用者之列`, 2, PROJ)
+                assert.deepEqual(flags(r), [[true, true], [false, false]], JSON.stringify(h))
+                assert.ok(fs.readFileSync(r.reps[0].backup).equals(r.raw), `${JSON.stringify(h)}:另存檔與原檔相同`)
+                assert.equal(r.body, `${HEAD}\n\n${CHAPTER}`, JSON.stringify(h))
+                assert.equal(fs.readdirSync(r.manualDir).length, 1, `${JSON.stringify(h)}:只另存一次`)
+            }
+        })
+
+        it('對照:縮排 4 格不是標題(保留);圍欄未關閉且其後無其他圍欄者投影 3 次仍只有一個關聯章', () => {
+            const indented = projectTimes(`${HEAD}\n\n    ## 關聯\n\n- 使用者之列`, 1)
+            assert.equal(indented.body, `${HEAD}\n\n    ## 關聯\n\n- 使用者之列\n\n${CHAPTER}`)
+            const open = projectTimes(`${HEAD}\n\n\`\`\`md\n區塊未關閉`, 3)
+            assert.equal(open.body, `${HEAD}\n\n\`\`\`md\n區塊未關閉\n\n${CHAPTER}`)
+            assert.deepEqual(flags(open), [[true, false], [false, false], [false, false]])
+        })
+    })
+
     it('projectNote:兩章與 frontmatter 由邊重算;第二次投影不寫檔且逐位元組相同;清除重複章;無邊即移除兩章與三鍵;回傳度數與兩章雜湊', () => {
         const n = note('n1', {
             front: { related: ['舊殘留'], related_at: '2020-01-01', conflicts: ['舊衝突'] },
@@ -110,6 +185,36 @@ describe('unit-relate-projection', function() {
         assert.equal(r2.projHash, r1.projHash)
         writeMd(n.file, md.front, `${md.body}\n- 再改`)
         assert.equal(projectNote(n, edges, titleOf, { ...cfg, manualDir }).manual, false, '記錄無 projHash(首次)不判手改')
+    })
+
+    it('手改偵測之雜湊含全部同名章:投影後使用者另加第二個「## 關聯」、或第二個同名章被改 → 判手改,另存原檔再覆寫;第二個同名章未改 → 不判手改', () => {
+        const edges = [E('n3', 'n1', '前置概念', '2026-10-01')]
+        const HEAD = '# 筆記三\n\n## 核心知識\n\n- 要點'
+        const CHAPTER = '## 關聯\n\n- [前置概念] → [[n1]] 筆記一：n3→n1'
+        const second = (s) => `${HEAD}\n\n${CHAPTER}\n\n## 關聯\n\n- ${s}`
+        const run = (body, projHash, k) => {
+            const manualDir = `${TMP}/state/${LEDGER_FILES.manual}-second-${k}`
+            const n = note('n3', { body })
+            const raw = fs.readFileSync(n.file)
+            const r = projectNote({ ...n, projHash }, edges, titleOf, { ...cfg, manualDir, stamp: 's' })
+            assert.equal(readMd(n.file).body.trim(), `${HEAD}\n\n${CHAPTER}`, `${k}:覆寫後只有一個關聯章`)
+            return { manual: r.manual, saved: fs.existsSync(manualDir) && fs.readFileSync(r.backup).equals(raw) }
+        }
+        assert.deepEqual(run(second('使用者另加之列'), sectionsHashOf(`${HEAD}\n\n${CHAPTER}`), 'added'), { manual: true, saved: true })
+        assert.deepEqual(run(second('改後之列'), sectionsHashOf(second('原列')), 'edited'), { manual: true, saved: true })
+        assert.deepEqual(run(second('原列'), sectionsHashOf(second('原列')), 'same'), { manual: false, saved: false })
+    })
+
+    it('手改偵測之雜湊不計行尾空白:投影章各行之行尾被加上空格或 Tab(如編輯器所留)→ 不判手改、不另存', () => {
+        const n = note('n3')
+        const edges = [E('n3', 'n1', '前置概念', '2026-10-01'), E('n3', 'n2', '互補搭配', '2026-10-02')]
+        const r1 = projectNote(n, edges, titleOf, cfg)
+        const md = readMd(n.file)
+        writeMd(n.file, md.front, md.body.replace(/^(## 關聯|- \[.+)$/gm, '$1 \t'))
+        assert.deepEqual(fs.readFileSync(n.file, 'utf8').match(/^.+ \t$/gm), ['## 關聯 \t', '- [前置概念] → [[n1]] 筆記一：n3→n1 \t'], '前提:章名與首列之行尾有空白(文末者寫檔時去除)')
+        const manualDir = `${TMP}/state/${LEDGER_FILES.manual}-trail`
+        const r2 = projectNote({ ...n, projHash: r1.projHash }, edges, titleOf, { ...cfg, manualDir, stamp: 's' })
+        assert.deepEqual([r2.manual, r2.backup, fs.existsSync(manualDir), r2.projHash === r1.projHash], [false, '', false, true])
     })
 
     it('手改偵測:記錄之 projHash 過時而覆寫不改變兩章(他處改了 md 之其他部分,如摘要之存量處置回退)→ 不判手改、不另存', () => {

@@ -78,7 +78,7 @@ export function relateDomainNeedsOf(d) {
  * @returns {String} 回傳摘要字串，例如 '證據:中｜⚠樣本小'
  */
 function qualityTag(n) {
-    const cv = (n.caveats || []).length ? `｜⚠${(n.caveats || []).join('/')}` : ''
+    const cv = (n.caveats || []).length ? `｜⚠${oneline((n.caveats || []).join('/'), null)}` : ''
     return `證據:${n.evidenceLevel || NOTE_PLACEHOLDERS.evidenceLevel}${cv}`
 }
 
@@ -149,19 +149,19 @@ export function createRelateDomain(opt = {}) {
     }
 
     // 提示詞之區塊(buildPrompt／buildReevalPrompt 與 seenTextOf 同一組函數)
-    const targetLines = (t) => [`標題：${t.title}`, `類別：${t.category}｜${qualityTag(t)}`, `概念：${(t.concepts || []).join('、')}`, `重點：${oneline(t.summary, 200)}`]
-    const candidateLine = (c) => `slug: ${c.id}｜標題: ${c.title}｜類別: ${c.category}｜${qualityTag(c)}｜概念: ${(c.concepts || []).join('、')}｜重點: ${oneline(c.summary, 80)}`
+    const targetLines = (t) => [`標題：${oneline(t.title, null)}`, `類別：${t.category}｜${qualityTag(t)}`, `概念：${oneline((t.concepts || []).join('、'), null)}`, `重點：${oneline(t.summary, 200)}`]
+    const candidateLine = (c) => `slug: ${c.id}｜標題: ${oneline(c.title, null)}｜類別: ${c.category}｜${qualityTag(c)}｜概念: ${oneline((c.concepts || []).join('、'), null)}｜重點: ${oneline(c.summary, 80)}`
     // 筆記版型之章名(摘要套件之常數):提示詞所引之一句話重點、核心知識、適用條件之標籤與材料讀法同名
     const NT = NOTE_SECTION_TITLES
-    const reevalTargetLines = (t, summary) => [`標題：${t.title}`, `類別：${t.category}｜${qualityTag(t)}`, `概念：${(t.concepts || []).join('、')}`, `${NT.summary}：${oneline(summary || t.summary, 2000)}`]
-    const reevalNeighborLine = (c, e) => `slug: ${c.id}｜標題: ${c.title}｜類別: ${c.category}｜概念: ${(c.concepts || []).join('、')}｜重點: ${oneline(c.summary, 120)}｜現行型別: ${e.type}｜現行理由: ${oneline(e.reason, 200)}`
+    const reevalTargetLines = (t, summary) => [`標題：${oneline(t.title, null)}`, `類別：${t.category}｜${qualityTag(t)}`, `概念：${oneline((t.concepts || []).join('、'), null)}`, `${NT.summary}：${oneline(summary || t.summary, 2000)}`]
+    const reevalNeighborLine = (c, e) => `slug: ${c.id}｜標題: ${oneline(c.title, null)}｜類別: ${c.category}｜概念: ${oneline((c.concepts || []).join('、'), null)}｜重點: ${oneline(c.summary, 120)}｜現行型別: ${e.type}｜現行理由: ${oneline(e.reason, 200)}`
     // 衝突核對(檢定標準 RS4)之一方:一句話重點全文、核心知識與適用條件(條件互斥須看條件);清單各至多 8／6 條
     const listLines = (label, xs, n) => (isarr(xs) && xs.length ? [`${label}：`, ...xs.slice(0, n).map((x) => `- ${oneline(x, 200)}`)] : [])
-    const checkSideLines = (n, extra = {}) => [`標題：${n.title}`, `類別：${n.category}｜${qualityTag(n)}`, `概念：${(n.concepts || []).join('、')}`, `${NT.summary}：${oneline(extra.summary || n.summary, 2000)}`,
+    const checkSideLines = (n, extra = {}) => [`標題：${oneline(n.title, null)}`, `類別：${n.category}｜${qualityTag(n)}`, `概念：${oneline((n.concepts || []).join('、'), null)}`, `${NT.summary}：${oneline(extra.summary || n.summary, 2000)}`,
         ...listLines(NT.keyPoints, extra.keyPoints, 8), ...listLines(NT.conditions, extra.conditions, 6)]
 
     /**
-     * 某篇在提示詞中之區塊原文(RS8 之新進材料:模型實際看到之文字)
+     * 某篇在提示詞中之區塊原文(RS8 之新進材料:模型實際看到之文字);標題、概念、注意事項壓成單行(換行與連續空白換一個空格,不截長),缺標題為空字串
      *
      * @param {Object} note 輸入筆記記錄
      * @param {String} role 輸入 'target'(關聯之目標)｜'candidate'(候選列)｜'reevalTarget'(重評之目標;extra.summary＝一句話重點全文)｜

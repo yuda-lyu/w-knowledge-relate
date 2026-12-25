@@ -297,7 +297,7 @@ export function stageRelate(opt = {}) {
                 const msg = makeMsg('note', { _domain: domain, _rt: rt, _edges: [], ...data }, { stage: 'relate' })
                 const r = await runChainOverMsgs({ chain, ctx, msgs: [msg], chainName: 'relate.relate' })
                 if (r.fails) {
-                    log.warn(`關聯：逐項鏈異常[${oneline(data.note.id, 60)}]：${r.errors.join('；')}`)
+                    log.warn(`關聯：逐項鏈異常[${oneline(data.note.id, 60)}]：${oneline(r.errors.join('；'), null)}`)
                     await onChainFail(`逐項鏈異常：${oneline(r.errors.join('；'), 120)}`)
                     return { ...r.stats, _chainFailed: true } // harness:不算進度、計 chainFailed
                 }

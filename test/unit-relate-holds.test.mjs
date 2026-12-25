@@ -3,16 +3,20 @@
 // 規格:①待判期限一律 RELATE_HOLD_DEADLINE_DAYS(30)天;RS5＝{ std, objectEdge, objectNote }
 //   ②面向使用者之下一步、處置方式與日誌提示指本套件之處置 API(restoreEdge、restoreNote、requestRetry、waiveHold、reevalBaseline、projectAll、
 //     pruneDangling)與其選項(opt.apply、opt.all、opt.reason、opt.by、opt.ruling、opt.withHolds),不指執行端之指令;外部巡檢所讀之字樣不變
-//   ③queueConflictCheck:既有衝突邊須經 RS4 核對之單一入口(物件與標準取 RS4、期限依 RELATE_HOLD_DEADLINE_DAYS、已有未結者不重登)
+//   ③queueConflictCheck:既有衝突邊須經 RS4 核對之單一入口(物件與標準取 RS4、期限依 RELATE_HOLD_DEADLINE_DAYS、已有未結者不重登);
+//     queueEdgeReview 之原因截至 160 碼元、不切開字元
 //   ④原始碼(非測試、非評分):openStores 只在總組裝與主入口;字面 'RS5' 只在其定義;期限、待判之下一步、判定小組原因(含其字樣——取摘要套件之
 //     PANEL_WHY_LABELS)、設定預設、「已關聯」之判定各一處(執行端之指令名與沿革之逐行掃描在 unit-relate-package ④)
-// 執行:自套件根 node <mocha> test/unit-relate-holds.test.mjs(不寫檔、不呼叫 AI)
+// 執行:自套件根 node <mocha> test/unit-relate-holds.test.mjs(暫存 test/_tmp/relate-holds-<pid>,測完即刪;不呼叫 AI)
 
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { memStore, sourceFilesOf } from './tools/captureForTest.mjs'
+import WOrm from 'w-orm-lmdb/src/WOrmLmdb.mjs'
+import W from 'w-data-pipeline/src/WDataPipeline.mjs'
+import { memStore, sourceFilesOf, removeRoots } from './tools/captureForTest.mjs'
+import { tmpRoot } from './tools/relateTestKit.mjs'
 import { holdKey } from '../src/core/capturePackage.mjs'
 import { RS4 } from '../src/stores/conflictCheckPolicy.mjs'
 import { RS6 } from '../src/stores/edgeReviewPolicy.mjs'
@@ -20,7 +24,7 @@ import {
     RELATE_HOLD_DEADLINE_DAYS, relateHoldDeadlineOf, RS5, RELATE_API_HINT, RELATE_BASELINE_RULING_PREFIX, RELATE_HOLD_NEXT,
     escalatedHoldNextOf, quarantineHoldNextOf, stdRetiredHowOf,
 } from '../src/stores/relateHolds.mjs'
-import { queueConflictCheck } from '../src/standards/edgeQueue.mjs'
+import { queueConflictCheck, queueEdgeReview } from '../src/standards/edgeQueue.mjs'
 
 const ROOT = fileURLToPath(new URL('../src/', import.meta.url))
 const AT = '2026-10-05T10:00:00+08:00'
@@ -118,6 +122,31 @@ describe('unit-relate-holds', function() {
                 await assert.rejects(() => queueConflictCheck(holds, { edgeId: 'e', from: 'a', to: 'b', reason: 'r', at: AT, [k]: '' }), { message: `queueConflictCheck 需要 ${k}（非空字串）` })
             }
             assert.equal((await holds.select()).length, 0)
+        })
+    })
+
+    describe('③ queueEdgeReview(存量之理由須改寫者交既有邊覆核)', function() {
+
+        it('原因截至 160 碼元、不切開字元(真 LMDB:切開者儲存層拒收):登錄成功、讀回相符;恰滿與未滿者不截、缺者為空', async () => {
+            const root = tmpRoot('relate-holds')
+            const holds = W.openCollection({ WOrm, path: `${root}/db`, db: 'knowledge', cl: 'holds' })
+            try {
+                const put = async (id, why) => {
+                    assert.equal(await queueEdgeReview(holds, { id, from: 'a', to: 'b', type: '互補搭配' }, { std: 'RS8', why, at: AT }), 'queued')
+                    return (await holds.get(holdKey(RS6.objectEdge, id, RS6.std))).reason
+                }
+                const cut = await put('e1', `${'理'.repeat(159)}😀後文`)
+                assert.deepEqual([cut, cut.length, cut.isWellFormed()], [`存量 RS8：${'理'.repeat(159)}`, 166, true], '切點落在字元中間 → 少取一個碼元')
+                assert.equal(await put('e2', `${'理'.repeat(158)}😀後文`), `存量 RS8：${'理'.repeat(158)}😀`, '字元恰在上限內 → 保留')
+                assert.equal(await put('e3', '理'.repeat(160)), `存量 RS8：${'理'.repeat(160)}`)
+                assert.equal(await put('e4', '理'.repeat(161)), `存量 RS8：${'理'.repeat(160)}`)
+                assert.equal(await put('e5', undefined), '存量 RS8：')
+                assert.equal((await holds.select()).length, 5)
+            }
+            finally {
+                await holds.close()
+                removeRoots([root])
+            }
         })
     })
 

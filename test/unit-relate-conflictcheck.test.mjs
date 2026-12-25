@@ -20,7 +20,7 @@ import { makeEdge, edgeId } from '../src/stores/edgeStore.mjs'
 import { openRelateLedgers } from '../src/stores/relateLedgers.mjs'
 import { retireEdge } from '../src/stores/edgeRetire.mjs'
 import { RS4, checkVerdictOf, stockQueueOf, stockProgressOf, rs4ClassOf, rs4DecisionOf } from '../src/stores/conflictCheckPolicy.mjs'
-import { seatVotesOf, edgeCheckHashOf, relationTypesVersionOf } from '../src/stores/edgeCheckKit.mjs'
+import { baseVerdictOf, seatVotesOf, edgeCheckHashOf, relationTypesVersionOf } from '../src/stores/edgeCheckKit.mjs'
 import { createCheckHasher } from '../src/stores/checkMaterial.mjs'
 import { restoreEdge, deleteNote, restoreNote, revertEdgeRevision } from '../src/ops/noteOps.mjs'
 import { createRelateObject } from '../src/relateObject.mjs'
@@ -141,6 +141,17 @@ describe('unit-relate-conflictcheck', function() {
         assert.equal(checkVerdictOf({ verdict: 'unsure' }, o), PANEL_UNSURE)
         assert.equal(checkVerdictOf({ verdict: 'maybe' }, o), null)
         assert.equal(checkVerdictOf(null, o), null)
+    })
+
+    it('baseVerdictOf:理由去多餘空白後才計字數、比對現行理由;數字轉文字、null 與未給為空字串;250 字不截', () => {
+        const o = { relationTypes: DOMAIN.relationTypes, resolveType: DOMAIN.resolveType, current: { type: T0, reason: R_OTHER } }
+        const L = '甲'.repeat(250)
+        assert.deepEqual(baseVerdictOf({ verdict: 'change', type: T1, reason: ' 兩篇皆以\r\n波動度　調整\t部位  為前提\n' }, o), { verdict: 'change', type: T1, reason: '兩篇皆以 波動度 調整 部位 為前提' })
+        assert.deepEqual(baseVerdictOf({ verdict: 'change', type: T0, reason: `\n${R_OTHER}\u{3000}` }, o), { verdict: 'keep', reason: R_OTHER }, '與現行理由只差頭尾空白＝沒有改')
+        assert.deepEqual(baseVerdictOf({ verdict: 'retire', reason: 12345678901 }, o), { verdict: 'retire', reason: '12345678901' })
+        assert.equal(baseVerdictOf({ verdict: 'retire', reason: '太\n\n\n\n\n\n\n\n短' }, o), null, '空白不計入字數')
+        for (const reason of [null, undefined]) assert.deepEqual(baseVerdictOf({ verdict: 'keep', reason }, o), { verdict: 'keep', reason: '' })
+        for (const v of ['keep', 'retire']) assert.deepEqual(baseVerdictOf({ verdict: v, reason: L }, o), { verdict: v, reason: L })
     })
 
     it('seatVotesOf:以項編號對應、本席未見之編號略過、同編號矛盾 → 缺票(null)、同編號一致 → 取一', () => {

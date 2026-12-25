@@ -1,7 +1,8 @@
 // unit-relate-log-contract.test.mjs — 關聯之日誌與報告契約(logContract):外部巡檢判讀關聯段之字樣、正則與 run.json 之 report 鍵,
 //   須對得上本套件實際產出之日誌與 report
 // 規則(出自 logContract 檔頭):
-//   ①RELATE_LOG_KNOWN／RELATE_LOG_MUST_SEE 之每一條皆須在本套件之實際日誌(WARN／ERROR 行)出現;已知字樣命中之行除非另含必看字樣,否則不列;
+//   ①RELATE_LOG_KNOWN 之每一條,與 RELATE_LOG_MUST_SEE 中本套件專屬、批次 AI 機制與「本機網路不通」之每一條,皆須在本套件之實際日誌
+//     (WARN／ERROR 行)出現(核心件之其餘必看字樣由抓取套件驗證,本檔只驗其命中);本套件所發之記錄恰一行;已知字樣命中之行除非另含必看字樣,否則不列;
 //     必看字樣為純文字、行內含已知字樣亦須見;「關聯投影：N 篇 md 讀不到」歸已知(有 report 鍵之專屬判準;重評開啟須 holds 集合,「未開 holds」已無發出者)
 //   ②不收無發出者之字樣(關聯之批次不給套用前覆核,故不收批次機制之覆核字樣〔AI_BATCH_REVIEW_LOG_KNOWN〕、不列「套用前覆核中止」);
 //     字樣為關聯專屬者、摘要套件批次機制之 AI_BATCH_* 與抓取套件核心件之 CORE_LOG_* 之聯集
@@ -217,13 +218,13 @@ describe('unit-relate-log-contract', function() {
     // ══════════════════════════ 字樣 ══════════════════════════
     describe('已知與必看字樣', function() {
 
-        it('字樣之全集(外部巡檢之判讀對象;改動須同步巡檢):關聯專屬者＋摘要套件批次機制之 AI_BATCH_*(不含套用前覆核)＋抓取套件核心件之 CORE_LOG_* 之聯集——已知 10 條、必看 10 條;皆為可編譯之正則、必看為純文字;皆凍結、不重複(重評開啟須 holds 集合,「未開 holds」之字樣已無發出者)', () => {
+        it('字樣之全集(外部巡檢之判讀對象;改動須同步巡檢):關聯專屬者＋摘要套件批次機制之 AI_BATCH_*(不含套用前覆核)＋抓取套件核心件之 CORE_LOG_* 之聯集——已知 10 條、必看 15 條;皆為可編譯之正則、必看為純文字;皆凍結、不重複(重評開啟須 holds 集合,「未開 holds」之字樣已無發出者)', () => {
             assert.deepEqual([...RELATE_LOG_KNOWN], [
                 '次未評完（尚有 \\d+ 條未判），已登錄待判（RS5）', '關聯投影：\\d+ 篇 md 讀不到',
                 ...AI_BATCH_LOG_KNOWN, ...CORE_LOG_KNOWN,
             ])
             assert.deepEqual([...RELATE_LOG_MUST_SEE], ['逐項鏈異常', '關聯邊庫世代不符', '關聯懸空邊', '關聯帳檔損壞', '關聯投影手改另存', '關聯型別不在現行清單', '關聯重評守門', '關聯刪除或還原未完成', ...AI_BATCH_LOG_MUST_SEE, ...CORE_LOG_MUST_SEE])
-            assert.deepEqual([RELATE_LOG_KNOWN.length, RELATE_LOG_MUST_SEE.length, new Set(RELATE_LOG_KNOWN).size, new Set(RELATE_LOG_MUST_SEE).size], [10, 10, 10, 10])
+            assert.deepEqual([RELATE_LOG_KNOWN.length, RELATE_LOG_MUST_SEE.length, new Set(RELATE_LOG_KNOWN).size, new Set(RELATE_LOG_MUST_SEE).size], [10, 15, 10, 15])
             for (const p of [...RELATE_LOG_KNOWN, ...RELATE_LOG_MUST_SEE]) assert.doesNotThrow(() => new RegExp(p), p)
             for (const p of RELATE_LOG_MUST_SEE) assert.ok(!/[\\^$.*+?()[\]{}|]/.test(p), `必看字樣不含正則語法:${p}`)
             for (const re of Object.values(RELATE_LOG_PARSE)) assert.ok(re instanceof RegExp)
@@ -237,12 +238,43 @@ describe('unit-relate-log-contract', function() {
             assert.deepEqual(miss, [], `未在實際日誌出現之已知字樣(情境未涵蓋或字樣已改):\n${lines.join('\n')}`)
         })
 
-        it('①必看字樣:每一條皆命中實際日誌之 WARN／ERROR 行;行首為已知字樣者(批次 AI 失敗＋本機網路不通、批次異常＋落帳失敗)仍須見', () => {
+        it('①必看字樣:本套件專屬、批次 AI 機制與「本機網路不通」之每一條皆命中實際日誌之 WARN／ERROR 行(核心件之其餘字樣由抓取套件驗證);行首為已知字樣者(批次 AI 失敗＋本機網路不通、批次異常＋落帳失敗)仍須見', () => {
             const lines = alertLines()
-            const miss = RELATE_LOG_MUST_SEE.filter((p) => !lines.some((l) => l.includes(p)))
+            const own = RELATE_LOG_MUST_SEE.filter((p) => !CORE_LOG_MUST_SEE.includes(p) || p === '本機網路不通')
+            assert.equal(own.length, 10, `受驗之字樣:${own.join('、')}`)
+            const miss = own.filter((p) => !lines.some((l) => l.includes(p)))
             assert.deepEqual(miss, [], `未在實際日誌出現之必看字樣:\n${lines.join('\n')}`)
             const net = lines.find((l) => l.includes('本機網路不通'))
             assert.ok(KNOWN.test(net) && MUST_SEE.test(net), `斷網之行之行首為已知之「批次 AI 失敗」,仍須見:${net}`)
+        })
+
+        it('①核心件之必看字樣逐項:「略過本輪」之行(已知字樣)帶其中任一者仍須見(執行鎖之系統錯誤、逾時而未落定之階段、斷網)', () => {
+            assert.equal(CORE_LOG_MUST_SEE.length, 6)
+            for (const p of CORE_LOG_MUST_SEE) {
+                const l = `WARN 管道[知識關聯] 略過本輪：${p}（示意）`
+                assert.ok(KNOWN.test(l), `前提:行首為已知字樣——${l}`)
+                assert.ok(MUST_SEE.test(l), `須見:${l}`)
+            }
+            assert.ok(!MUST_SEE.test('WARN 管道[知識關聯] 略過本輪：前一輪仍在執行（示意）'), '對照:一般之略過不須見')
+        })
+
+        it('錯誤訊息含換行者(逐項鏈異常)壓成一行:日誌檔每一非空行皆以 [時刻] 起首,訊息中之「ERROR …」不成為另一筆記錄', async () => {
+            const dir = dirOf('oneline')
+            const boom = defineMw({
+                name: 'boom',
+                handle: async () => {
+                    throw new Error('寫入層壞了\n    at persist (store.mjs:1)\nERROR 這不是一筆記錄')
+                },
+            })
+            let flow = null
+            ;({ flow } = buildTestRelate(dir, { aiAdapter: pairAi(), logFactory: fileLogFactory(() => flow), stageOpts: { relate: { tap: { persistEdges: { before: [boom] } } } } }))
+            await seedNotes(flow, two(dir))
+            const rep = await flow.run()
+            const lines = fs.readFileSync(rep.summaryFile.replace(/-run\.json$/, '-run.log'), 'utf8').split('\n').filter((l) => l.trim() !== '')
+            assert.deepEqual(lines.filter((l) => !/^\[\d{4}-\d{2}-\d{2}T[^\]]+\] /.test(l)), [], '每一筆記錄恰一行')
+            const fails = lines.filter((l) => l.includes('關聯：逐項鏈異常['))
+            assert.ok(fails.length >= 1, lines.join('\n'))
+            for (const l of fails) assert.match(l, /\] WARN +關聯：逐項鏈異常\[[^\]]+-[0-9a-f]{8}\]：.*寫入層壞了 at persist \(store\.mjs:1\) ERROR 這不是一筆記錄$/)
         })
 
         it('實際日誌之代表行逐字:批次失敗、批次例外、時間預算守門、略過本輪、調度層事件、重評逾次、投影讀不到、鏈異常、世代不符、懸空、帳檔損壞、手改另存、型別清單外、重評守門、刪除或還原未完成、落帳失敗', () => {

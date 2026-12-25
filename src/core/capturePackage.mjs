@@ -17,7 +17,7 @@ export {
     STATUS, result, fromProblems,
     withoutForeignSpans,
     resolveLocale, scriptOf, scriptApplies, SCRIPT_NA_DETAIL,
-    sha1, cutAtBoundary, slugSuffixOf, SLUG_SUFFIX_CHARS,
+    sha1, cutAtBoundary, cutAtChar, slugSuffixOf, SLUG_SUFFIX_CHARS,
     oneline, readJson, writeFileAtomic, strOf, textValueOf, strictTextOf, cmp, canonOf, unknownKeysProblem, isDirectRun,
     // 帶時差之時刻字串之判準(接受時刻字串之公開參數與設定同一判準:寫入前驗用 msOfTimeTZParam,比對已存值用 msOfTimeTZ)
     msOfTimeTZ, msOfTimeTZParam,

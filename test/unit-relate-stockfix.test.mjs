@@ -709,6 +709,39 @@ describe('unit-relate-stockfix', function() {
                 for (const k of ['notes', 'relations', 'holds', 'checks']) await lm[k]?.close()
             }
         })
+
+        it('衝突型之邊交衝突核對:原因截至 160 碼元、不切開字元(切開者儲存層拒收)——待判登錄、errors 為空;恰滿者不截、多一字者截去', async () => {
+            const lm = {}
+            const e = env({
+                stores: (name, rows) => {
+                    lm[name] = W.openCollection({ WOrm, path: `${TMP}/lmdb-cut${seq}/db`, db: 'knowledge', cl: name })
+                    lm[`${name}Rows`] = rows
+                    return lm[name]
+                },
+            })
+            try {
+                for (const k of ['notes', 'relations']) await lm[k].insertNew(lm[`${k}Rows`])
+                // 其餘衝突型之邊(恰滿、多一字)
+                const mk = (from, to) => ({ ...makeEdge({ from, to, type: C, reason: '同上', nowIso: T0 }) })
+                const [full, over] = [mk('n1', 'n4'), mk('n1', 'n5')]
+                await lm.relations.insertNew([full, over])
+                const item = (id, why) => ({ object: 'edge-review', id, stds: ['RS2'], why })
+                const r = await applyEdgeStockFix(e.deps, { items: [item(e.g.eE.id, `${'理'.repeat(159)}😀後文`), item(full.id, '理'.repeat(160)), item(over.id, '理'.repeat(161))] }, { at: AT })
+                assert.deepEqual([r.errors, r.counts], [[], { RS2: 3 }])
+                const reasonOf = async (id) => {
+                    const h = await lm.holds.get(holdKey(RS4.objectEdge, id, RS4.std))
+                    assert.equal(h?.status, 'open', id)
+                    return h.reason
+                }
+                const cut = await reasonOf(e.g.eE.id)
+                assert.deepEqual([cut, cut.length, cut.isWellFormed()], [`存量 RS2（衝突型）：${'理'.repeat(159)}`, 171, true])
+                assert.equal(await reasonOf(full.id), `存量 RS2（衝突型）：${'理'.repeat(160)}`)
+                assert.equal(await reasonOf(over.id), `存量 RS2（衝突型）：${'理'.repeat(160)}`)
+            }
+            finally {
+                for (const k of ['notes', 'relations', 'holds']) await lm[k]?.close()
+            }
+        })
     })
 
     // ══════════════════════════ 投影之共用 API ══════════════════════════

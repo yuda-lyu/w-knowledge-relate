@@ -685,7 +685,7 @@ export async function runReevalSegment(o) {
             const msg = makeMsg('note', { note: x.note, _item: item, _page: x.page, _deferred: x.deferred, _resolve: resolve, _domain: domain, _rt: rt, _seg: seg }, { stage: 'relate' })
             const res = await runChainOverMsgs({ chain, ctx, msgs: [msg], chainName: 'relate.reeval' })
             if (res.fails) {
-                log.warn(`關聯重評：逐項鏈異常[${oneline(x.note.id, 60)}]：${res.errors.join('；')}`)
+                log.warn(`關聯重評：逐項鏈異常[${oneline(x.note.id, 60)}]：${oneline(res.errors.join('；'), null)}`)
                 await bumpTries(x.note, `逐項鏈異常：${oneline(res.errors.join('；'), 120)}`)
                 return { ...res.stats, _chainFailed: true }
             }

@@ -76,7 +76,7 @@ export function normalizeEdgeProposal(p, ctx = {}) {
     const type = resolve(raw)
     if (!type) problems.push(`型別「${raw.slice(0, 30)}」不在清單、亦無改名或別名對映`)
     else if (type !== raw) fixes.push(`型別「${raw}」→「${type}」`)
-    const r0 = String(src.reason ?? '').replace(/\s+/g, ' ').trim()
+    const r0 = oneline(src.reason, null)
     const r1 = script.fixKeepLinks(r0)
     if (r1 !== r0) fixes.push('理由轉正體')
     const c = cutReason(r1)

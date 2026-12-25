@@ -43,8 +43,8 @@ import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
-import { STATUS, strOf, scriptOf } from '../core/capturePackage.mjs'
 import {
+    STATUS, strOf, cutAtChar, scriptOf,
     holdKey, stockLedgerFileOf, stockAtOf, stockLedgerRowsOf, stockLedgerWriter, appendRollbackRow, rollbackPlanOf, stockErrorOf, holdStockUnfixable, closeStockHold, rollbackStockHold, reopenStockHold,
     stockHoldProblems, msOfTimeTZParam,
 } from '../core/capturePackage.mjs'
@@ -244,7 +244,7 @@ async function queueRewrite(holds, domain, edge, o) {
     const r = conflict
         ? await queueConflictCheck(holds, {
             edgeId: edge.id, from: edge.from, to: edge.to, at: o.at,
-            reason: `存量 ${o.std}（衝突型）：${strOf(o.why).slice(0, 160)}`,
+            reason: `存量 ${o.std}（衝突型）：${cutAtChar(strOf(o.why), 160)}`,
             next: RELATE_HOLD_NEXT.conflictCheckStock,
             ctx: { stockStd: o.std },
         })

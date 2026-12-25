@@ -46,6 +46,16 @@ GEN-23 為使用端之派工規範，本套件不收（無此號）；STD-05、1
     - 刻意不套：只寫入不解讀者（`planEdgeStockFix`／`rollbackEdgeStockFix` 之 `opt.at`、`deleteNote`／`undoDeleteNote`／`pruneDangling`／`reevalBaseline` 之時鐘值、`makeEdge`／`retireEdge`／`rewriteEdge` 之時刻）；讀本套件自寫之持久欄位而以 `Date.parse` 比較者（`noteOps` 之 `later`／`lastRevisionOf`、`relateHolds.waiverCoversEdge`、`relateLedgers.recentReevalRetiredIds`、`edgeProvenance.producedUndoPlanOf`）；各子階段（不經總組裝而自備時鐘者，README §12 載明）。
     - 盤點：`git grep -nE "Date\.parse\(" -- src`（命中只可為上列持久欄位與 `relateStage` 之內部時鐘值）、`git grep -nE "relateHoldDeadlineOf\(" -- src`（每一呼叫之上游若有先於它之寫入，起點須於寫入前已驗）。守門：`test/unit-relate-time-params.test.mjs`（含子行程多時區）。
 13. **建置入口只用具名匯出**（對應 w-package-tools R29：`umd`／`iife`／`cjs`／`amd` 之入口同時有 default 與具名匯出即建置失敗）：主入口不得有 `export default`（整組以 `import * as` 取用；以套件名經 UMD 取用者得同一組）；`composeNamespaces('WKnowledgeRelate', NAMESPACES)` 仍須於模組頂層呼叫作載入期重名檢查（回傳值不用），`NAMESPACES` 與 `export *` 為同一組模組。守門：`unit-relate-entry`。
+14. **外來文字之壓行與截斷**：放進 md 標題、清單項、提示詞區塊、日誌行之外來文字（筆記之標題、概念、注意事項、理由，模型所給之 slug，錯誤訊息）一律 `oneline(值, null)`（第二參數不可省：省略即截為 200 字）；日誌行只為辨識者可給上限。截斷後入庫者一律 `cutAtChar`（直接 `slice` 切在一個字元中間者，儲存層拒收整筆）。兩者皆取自抓取套件，`src/` 不自寫。
+    - 站點全集（19 處，皆已套）：A 關聯總覽 `stages/relationIndexStage`（總標題、篇標題、→ 列、← 列；`graph.json` 與 frontmatter 刻意不套：`graph.json` 保留原值；frontmatter 不另壓行，換行由序列化換成空格，其餘空白保留）；B 提示詞區塊 `domain/relateDomain`（`qualityTag`、`targetLines`、`candidateLine`、`reevalTargetLines`、`reevalNeighborLine`、`checkSideLines`；概念與注意事項先相接、後壓行，不逐項壓行；類別、證據等級、型別、slug 為清單內之值或自產值，刻意不套）；C 日誌 `stages/relateStage`、`stages/reevalSegment` 之「逐項鏈異常」與 `stages/relateChain` 之「slug 尾碼救回」（上限 60）；D 投影兩章之列 `stores/noteProjection`、票之理由 `stores/edgeCheckKit.baseVerdictOf`、納入閘之理由 `standards/edgeGate.normalizeEdgeProposal`；E 入庫之待判原因 `standards/edgeQueue.queueEdgeReview`（160）、`standards/stockFix` 之轉交衝突核對（160）、`stages/edgeReviewSegment` 之轉交衝突核對（120）。
+    - 盤點：`git grep --untracked -nF "replace(/\s+/g, ' ')" -- src` → 0；`git grep --untracked -nF "cutAtChar(" -- src` → 3（E）；`git grep --untracked -nF "errors.join('；')" -- src` → 4，皆在 `oneline(` 內；`git grep --untracked -nE "\.slice\(0, [0-9]+\)" -- src` → 23，歸類如下，新增之行須能歸入其一：
+        - 取陣列前幾項（12）：`bench/relateBench`（2）、`ops/noteOps`（2：`pruneDangling`、`reevalBaseline` 之 `sample`）、`stages/checkPanelPages`、`stages/reevalSegment`（md 讀不到之例）、`stages/relateChain`（3）、`stages/relateStage`（半狀態）、`standards/edgeStandards`（2）。
+        - 雜湊取前段（3）：`stores/conflictEvents` 之 id、`stores/edgeCheckKit`（2）。
+        - 拋錯、日誌與閘之訊息（4）：`createKnowledgeRelate`、`ops/noteOps` 之 `restoreNote`、`stages/relateChain` 之 slug 解析不到、`standards/edgeGate` 之型別不在清單。
+        - 入庫而值不足上限（3）：`stages/relateStage` 與 `stages/reevalSegment` 之末次錯誤（150；各呼叫端傳入者皆較短）、`standards/stockFix` 之沿革字形說明（160；只含欄位名與計數）。
+        - JSDoc 範例（1）：`stores/edgeRetire`。
+        - 另 `stores/conflictEvents` 同一行之 `reason` 截 200 寫 JSONL：半個字元經跳脫，寫入與讀回皆不失敗。
+    - 守門：`unit-relate-package` ⑤（不自寫壓行）、`unit-relate-stage`〈候選比對與關聯總覽〉、`unit-relate-domain` ③、`unit-relate-log-contract`、`unit-relate-reeval`、`unit-relate-projection`、`unit-relate-gate`、`unit-relate-conflictcheck`、`unit-relate-holds` ③、`unit-relate-stockfix`〈真 LMDB〉、`unit-relate-edgereview`。
 
 ## 盤點指令與判準
 

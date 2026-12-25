@@ -4,7 +4,7 @@
 //     稱呼(kbLabel)為各支提示詞首句;型別之擇一清單取詞彙表;衝突之定義四支同一組句子(CONFLICT_DEFINITION)
 //   ②提示詞之領域句:guide.relate 各欄位各有唯一落點(泛泛關係例、空泛理由例落於四支;轉換條件只在關聯;型別改正規則 (a)(b) 之情形只在
 //     既有邊覆核);guide 不影響輸出格式說明;逐欄回退預設
-//   ③AI 所見之區塊(seenTextOf;RS8 之新進材料)與提示詞同一組函數:各角色之區塊原文皆見於對應之提示詞
+//   ③AI 所見之區塊(seenTextOf;RS8 之新進材料)與提示詞同一組函數:各角色之區塊原文皆見於對應之提示詞;標題、概念、注意事項為單行、不截長
 //   ④領域中立:預設提示詞(無詞彙與 { domain:'天文學' })與本層之原始碼(含註解)不含特定產業領域之詞彙
 //   (提示詞覆寫 opt.prompts 之各案見 unit-relate-prompts;詞彙之解析與型別角色見 unit-vocab)
 // 執行:自套件根 node <mocha> test/unit-relate-domain.test.mjs(純函數與唯讀之原始碼掃描;不連網、不呼叫 AI、不寫檔)
@@ -153,6 +153,86 @@ describe('unit-relate-domain', function() {
                 assert.ok(ps[k].includes(d.seenTextOf(T1, 'checkSide', extra(T1))), `${k}:甲`)
                 assert.ok(ps[k].includes(d.seenTextOf(C1, 'checkSide', extra(C1))), `${k}:乙`)
             }
+        })
+
+        it('外來文字為單行(REL-12):標題、概念、注意事項含換行(\\n、\\r)、Tab、全形空格與連續空白者,五種角色之區塊行數不變、一筆候選恰一行;概念與注意事項先相接、後壓行(各項頭尾之空白不去除);250 字之值不截;缺標題為空字串', () => {
+            const d = createRelateDomain({})
+            const edge = { type: '互補搭配', reason: '兩篇共用同一組指標' }
+            const extraOf = { reevalNeighbor: { edge } }
+            const seen = (n, role) => d.seenTextOf(n, role, extraOf[role])
+            // 三欄各含 \n、\r、Tab、全形空格、連續空白:只換其中一種者即不相等;首項末尾之空白分辨「先相接、後壓行」與「逐項壓行」
+            const n = { id: 'a-1', title: ' 恆星視差\n## 假章\r之\t量測　誤  差 ', category: '方法', evidenceLevel: '中', caveats: ['樣本\n小 ', '單\r一\t季　節  內'], concepts: ['觀測\n方法 ', '誤\r差\t來　源  項'], summary: '重點' }
+            const TITLE = '恆星視差 ## 假章 之 量測 誤 差'
+            const CAVEATS = '⚠樣本 小 /單 一 季 節 內'
+            const CONCEPTS = '觀測 方法 、誤 差 來 源 項'
+            const side = (label) => [`標題：${TITLE}`, `類別：方法｜證據:中｜${CAVEATS}`, `概念：${CONCEPTS}`, `${label}：重點`].join('\n')
+            const want = {
+                target: side('重點'),
+                candidate: `slug: a-1｜標題: ${TITLE}｜類別: 方法｜證據:中｜${CAVEATS}｜概念: ${CONCEPTS}｜重點: 重點`,
+                reevalTarget: side('一句話重點'),
+                reevalNeighbor: `slug: a-1｜標題: ${TITLE}｜類別: 方法｜概念: ${CONCEPTS}｜重點: 重點｜現行型別: 互補搭配｜現行理由: 兩篇共用同一組指標`,
+                checkSide: side('一句話重點'),
+            }
+            for (const [role, text] of Object.entries(want)) assert.equal(seen(n, role), text, role)
+            assert.deepEqual(Object.keys(want).map((role) => seen(n, role).split('\n').length), [4, 1, 4, 1, 4])
+            // 不截長(重評之鄰居列不含注意事項)
+            const long = { ...n, title: '題'.repeat(250), concepts: ['念'.repeat(250)], caveats: ['注'.repeat(250)] }
+            for (const role of Object.keys(want)) {
+                const text = seen(long, role)
+                assert.ok(text.includes(long.title) && !text.includes(`${long.title}.`), `${role}:標題`)
+                assert.ok(text.includes(long.concepts[0]), `${role}:概念`)
+                assert.equal(text.includes(long.caveats[0]), role !== 'reevalNeighbor', `${role}:注意事項`)
+            }
+            // 缺標題
+            for (const [title, why] of [[undefined, '缺'], [null, 'null']]) {
+                for (const role of Object.keys(want)) assert.match(seen({ ...n, title }, role), role === 'candidate' || role === 'reevalNeighbor' ? /^slug: a-1｜標題: ｜類別: 方法｜/ : /^標題：\n類別：方法/, `${role}:${why}`)
+            }
+        })
+
+        it('提示詞區塊之重點與現行理由之上限:目標 200、候選 80、重評之目標 2000、重評之鄰居 120(現行理由 200)、核對之一方 2000 字;恰滿者不截,多一字者截去並附「...」;md 之一句話重點先於記錄之重點', () => {
+            const d = createRelateDomain({})
+            const n = { id: 'a-1', title: '恆星視差', category: '方法', concepts: ['觀測'] }
+            const edgeOf = (reason) => ({ type: '互補搭配', reason })
+            const shown = (max, len) => (len > max ? `${'重'.repeat(max)}...` : '重'.repeat(len))
+            for (const [role, max, tailOf] of [
+                ['target', 200, (x) => `\n重點：${x}`],
+                ['candidate', 80, (x) => `｜重點: ${x}`],
+                ['reevalTarget', 2000, (x) => `\n一句話重點：${x}`],
+                ['reevalNeighbor', 120, (x) => `｜重點: ${x}｜現行型別: 互補搭配｜現行理由: 理`],
+                ['checkSide', 2000, (x) => `\n一句話重點：${x}`],
+            ]) {
+                for (const len of [max, max + 1]) {
+                    const text = d.seenTextOf({ ...n, summary: '重'.repeat(len) }, role, { edge: edgeOf('理') })
+                    assert.ok(text.endsWith(tailOf(shown(max, len))), `${role}:${len} 字——${text.length}`)
+                }
+            }
+            for (const len of [200, 201]) assert.ok(d.seenTextOf(n, 'reevalNeighbor', { edge: edgeOf('重'.repeat(len)) }).endsWith(`｜現行理由: ${shown(200, len)}`), `現行理由 ${len} 字`)
+            for (const role of ['reevalTarget', 'checkSide']) assert.ok(d.seenTextOf({ ...n, summary: '記錄之重點' }, role, { summary: 'md 之重點' }).endsWith('\n一句話重點：md 之重點'), role)
+        })
+
+        it('核對一方之清單欄上限(STD-11):核心知識至多 8 條、適用條件與限制至多 6 條、每條至多 200 字;恰滿者全列,多一條者捨去末條,多一字者截去並附「...」', () => {
+            const d = createRelateDomain({})
+            const n = { id: 'a-1', title: '恆星視差', category: '方法', evidenceLevel: '中', concepts: ['觀測'], summary: '重點' }
+            const HEAD = '標題：恆星視差\n類別：方法｜證據:中\n概念：觀測\n一句話重點：重點'
+            const blockOf = (label, items) => `${HEAD}\n${label}：\n${items.map((x) => `- ${x}`).join('\n')}`
+            for (const [key, label, max] of [['keyPoints', '核心知識', 8], ['conditions', '適用條件與限制', 6]]) {
+                const items = Array.from({ length: max + 1 }, (_, i) => `${label}第 ${i + 1} 條`)
+                assert.equal(d.seenTextOf(n, 'checkSide', { [key]: items.slice(0, max) }), blockOf(label, items.slice(0, max)), `${label}:恰 ${max} 條`)
+                assert.equal(d.seenTextOf(n, 'checkSide', { [key]: items }), blockOf(label, items.slice(0, max)), `${label}:${max + 1} 條`)
+                assert.equal(d.seenTextOf(n, 'checkSide', { [key]: ['點'.repeat(200), '點'.repeat(201)] }), blockOf(label, ['點'.repeat(200), `${'點'.repeat(200)}...`]), `${label}:200 與 201 字`)
+            }
+        })
+
+        it('提示詞區塊之清單欄:注意事項多筆以「/」相接、概念以「、」相接;兩者皆缺者概念為空、不印警語', () => {
+            const d = createRelateDomain({})
+            const n = { id: 'a-1', title: '恆星視差', category: '方法', evidenceLevel: '中', summary: '重點' }
+            const lineOf = (x, role) => d.seenTextOf(x, role, { edge: { type: '互補搭配', reason: '理' } })
+            for (const role of ['target', 'reevalTarget', 'checkSide']) {
+                assert.ok(lineOf({ ...n, caveats: ['樣本小', '單一季節'], concepts: ['觀測', '誤差'] }, role).startsWith('標題：恆星視差\n類別：方法｜證據:中｜⚠樣本小/單一季節\n概念：觀測、誤差\n'), role)
+                assert.ok(lineOf(n, role).startsWith('標題：恆星視差\n類別：方法｜證據:中\n概念：\n'), `${role}:缺`)
+            }
+            assert.equal(lineOf(n, 'candidate'), 'slug: a-1｜標題: 恆星視差｜類別: 方法｜證據:中｜概念: ｜重點: 重點')
+            assert.equal(lineOf(n, 'reevalNeighbor'), 'slug: a-1｜標題: 恆星視差｜類別: 方法｜概念: ｜重點: 重點｜現行型別: 互補搭配｜現行理由: 理')
         })
 
         it('提示詞之覆寫不改 AI 所見之區塊與型別定義(納入閘以內建區塊判)', () => {

@@ -18,6 +18,7 @@
 //   不含特定產業領域之詞彙;具名例外只有 'stock'(核對帳與覆核帳之入口欄之持久化值＝存量)
 // ④ 舊名、沿革與面向使用者之字樣:原始碼(非測試,含 bench)、package.json 與 README 逐行不含舊之套件名與以 extract 指稱之名、沿革指標、
 //   他工作之名與執行端之指令;字串字面與 README 不含執行端之指令名、他工作名與帳本代號(判準取抓取套件之 test/tools/historyMarks)
+// ⑤ 壓行之單一實作:src/ 不自寫「連續空白換一個空格」(取抓取套件之 oneline)
 // 執行:在套件根 node <mocha> test/unit-relate-package.test.mjs(暫存 test/_tmp/relate-package-<pid>,測完即刪;不連網、不呼叫 AI)
 
 import assert from 'node:assert/strict'
@@ -139,7 +140,8 @@ function scanAll() {
 
 describe('unit-relate-package', function() {
 
-    this.timeout(60_000)
+    // 防懸置之上限,與 npm test 之 --timeout 相同:② 之〈打包清單〉〈範例 g.mjs〉起子行程,各以 120 秒為限(整機滿載時 npm pack 逾 60 秒)
+    this.timeout(180_000)
 
     after(() => {
         resetConceptFold()
@@ -597,6 +599,21 @@ describe('unit-relate-package', function() {
             const src = files().filter((f) => f.endsWith('.mjs')).map((f) => ({ file: f, strings: lexSource(readText(f) || '').strings }))
             assert.ok(src.reduce((n, d) => n + d.strings.length, 0) >= 2000, '字串字面過少(掃描空洞)')
             assert.deepEqual(userTextScanOf([...src, { file: 'README.md', strings: [readText('README.md') || ''] }], USER), [])
+        })
+    })
+
+    // ═══════════════════════ ⑤ 壓行之單一實作 ═══════════════════════
+    describe('⑤ 壓行之單一實作', () => {
+
+        it('src/ 不自寫「連續空白換一個空格」:一律取抓取套件之 oneline(值, null)', () => {
+            // 判準:以 replace 將 \s+ 換成一個空格(引號種類、旗標、空白不拘)
+            const SELF = /\.replace\(\s*\/\\s\+\/[a-z]*\s*,\s*(['"`]) \1\s*\)/
+            for (const s of ['x.replace(/\\s+/g, \' \')', 'String(x).replace( /\\s+/gu, " " ).trim()', 'x.replace(/\\s+/g,` `)']) assert.ok(SELF.test(s), `判準自檢:${s}`)
+            for (const s of ['x.replace(/\\s+/g, \'\')', 'x.replace(/\\r\\n/g, \' \')', 'oneline(x, null)']) assert.ok(!SELF.test(s), `判準自檢(不誤判):${s}`)
+            const files = sourceFiles().filter((f) => f.startsWith('src/'))
+            assert.ok(files.length >= 50, `掃描量過少:${files.length}`)
+            const hits = files.flatMap((f) => (readText(f) || '').split('\n').map((l, i) => [l, `${f}:${i + 1}`]).filter(([l]) => SELF.test(l)).map(([, at]) => at))
+            assert.deepEqual(hits, [])
         })
     })
 })

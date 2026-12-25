@@ -25,8 +25,7 @@
 
 import isobj from 'wsemi/src/isobj.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
-import { strOf, STATUS } from '../core/capturePackage.mjs'
-import { putHold, holdKey } from '../core/capturePackage.mjs'
+import { strOf, cutAtChar, STATUS, putHold, holdKey } from '../core/capturePackage.mjs'
 import { RS4 } from '../stores/conflictCheckPolicy.mjs'
 import { RS6 } from '../stores/edgeReviewPolicy.mjs'
 import { edgeId } from '../stores/edgeStore.mjs'
@@ -99,7 +98,8 @@ const waivedSameProblem = (cur, edgeIdOf, std) => isestr(std) && stockWaiverKeyO
  *
  * @param {Object} holds 輸入 holds 集合
  * @param {Object} edge 輸入邊
- * @param {Object} o 輸入 { std:'RS1'|'RS2'|'RS3'|'RS8', why:String, at:ISO(登錄時刻與期限起點;須帶時差), next?:String(下一步;未給用存量改寫理由之說明) }
+ * @param {Object} o 輸入 { std:'RS1'|'RS2'|'RS3'|'RS8', why:String(原因;截至 160 碼元,不切開字元——切點落在一個字元中間者少取一個碼元),
+ *   at:ISO(登錄時刻與期限起點;須帶時差), next?:String(下一步;未給用存量改寫理由之說明) }
  * @returns {Promise} 回傳 Promise，resolve 回傳 'queued'｜'exists'｜'waived'(同一問題使用者已豁免)
  * @throws {RangeError} 須登錄而 at 不帶時差時拋出(不寫入)
  * @example
@@ -124,7 +124,7 @@ export async function queueEdgeReview(holds, edge, o) {
     if (waivedSameProblem(cur, edge.id, o.std)) return 'waived'
     await putHold(holds, {
         object: RS6.objectEdge, oid: edge.id, std: RS6.std,
-        reason: `存量 ${o.std}：${String(o.why || '').slice(0, 160)}`,
+        reason: `存量 ${o.std}：${cutAtChar(o.why || '', 160)}`,
         next: o.next || RELATE_HOLD_NEXT.edgeReviewStock,
         owner: 'pipeline',
         deadline: relateHoldDeadlineOf(at),

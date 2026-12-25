@@ -1,15 +1,16 @@
-# 現況（w-knowledge-relate）— 2026-12-24
+# 現況（w-knowledge-relate）— 2026-12-25
 
 > 只記現況，不寫過程（過程在 `../exp/`）。接續工作先讀本檔；完成一項功能或結束一輪工作即更新。
 > **路徑基準**：原始碼在 `src/`，本檔所列檔案路徑除已標 `src/`、`test/`、`toolg/` 者外皆相對 `src/`。
 
 ## 身分與位置
 
-- npm 套件 `w-knowledge-relate`（`package.json` 版本 1.0.63）；主入口 `src/WKnowledgeRelate.mjs`（只有具名匯出，282 名；無 default，鐵則 13）、總組裝 `createKnowledgeRelate`、執行期件 `createRelateRuntime`、物件 `relateObject.mjs`；`main` 指 `dist/w-knowledge-relate.umd.js`。
+- npm 套件 `w-knowledge-relate`（`package.json` 版本 1.0.95）；主入口 `src/WKnowledgeRelate.mjs`（只有具名匯出，282 名；無 default，鐵則 13）、總組裝 `createKnowledgeRelate`、執行期件 `createRelateRuntime`、物件 `relateObject.mjs`；`main` 指 `dist/w-knowledge-relate.umd.js`。
 - 佈局：`src/`（根層 5 檔＋`bench/ core/ domain/ ops/ stages/ standards/ stores/`）、`test/`、`toolg/`、`g.mjs`（離線範例）、`模型評比.csv`；不設 `exports`／`files`、不提供 `.npmignore`（npm 包＝git 版控內容，`sgud/` 與 `test/tools/` 隨包）。
-- 依賴：`w-knowledge-capture` ^1.0.72（其 AI 調度層須 `w-dispatch-ai` 1.0.86 起；經 `src/core/capturePackage.mjs`，含扣保留之 AI 呼叫之包裝 `reservedAiCallOf`、一次呼叫之估計 `captureCallMsOf`、時刻判準 `msOfTimeTZ`／`msOfTimeTZParam`；指定詞 `w-knowledge-capture/src/WKnowledgeCapture.mjs`；1.0.12 起提供產出鏈共用件與各段 `ctx.stamp`）、`w-knowledge-summarize` ^1.0.65（經 `src/core/summarizePackage.mjs`；指定詞 `w-knowledge-summarize/src/WKnowledgeSummarize.mjs`；測試橋接取其 `test/tools/`）、`wsemi` ^1.9.99；dev：`w-data-pipeline`、`w-dispatch-ai` ^1.0.138、`w-orm-lmdb`（測試用）、`w-package-tools`（編譯與文件工具）。
+- 執行環境：Node.js 24 以上（`wsemi` 之要求）。
+- 依賴：`w-knowledge-capture` ^1.0.107（其 AI 調度層須 `w-dispatch-ai` 1.0.86 起；經 `src/core/capturePackage.mjs`，含扣保留之 AI 呼叫之包裝 `reservedAiCallOf`、一次呼叫之估計 `captureCallMsOf`、時刻判準 `msOfTimeTZ`／`msOfTimeTZParam`；指定詞 `w-knowledge-capture/src/WKnowledgeCapture.mjs`；1.0.12 起提供產出鏈共用件與各段 `ctx.stamp`）、`w-knowledge-summarize` ^1.0.97（經 `src/core/summarizePackage.mjs`；指定詞 `w-knowledge-summarize/src/WKnowledgeSummarize.mjs`；測試橋接取其 `test/tools/`；md 切章之讀法只在該套件一份）、`wsemi` ^1.9.127；dev：`w-data-pipeline` ^1.0.92、`w-dispatch-ai` ^1.0.175、`w-orm-lmdb` ^1.0.123（測試用）、`w-package-tools`（編譯與文件工具）。
 - 被誰用：下游經各自之埠，以 `w-knowledge-relate/src/…` 與 `w-knowledge-relate/test/tools/…` 深層路徑取本套件之件。
-- 發布狀態：尚未發布（發布由使用者）。
+- 發布狀態：已發布；現行版見 `package.json`。
 
 ## 結構
 
@@ -25,6 +26,9 @@
 
 | 日期 | 項 | 結果 |
 |---|---|---|
+| 2026-12-25 | 發布前全套（`npm test`） | **698 ✓、0 ✗、4 pending**（pending 為 `api-relate-bench-ai` 四角色） |
+| 2026-12-25 | 補壓行、清單欄上限、手改偵測之測試，並更正 README §19 與帳本之敘述（鐵則 14、REL-07／12／15、STD-11；`src/` 未改）後單跑受影響之測試檔 | `-stage` 39、`-domain` 16、`-projection` 21、`-gate` 19、`-log-contract` 12、`-package` 24，皆 0 ✗；增 3 案（`-domain` 1、`-projection` 2）；24 種變異殺 22、等價 2（納入閘之理由只換 `\n`、slug 救回日誌先換 `\n` 再壓行；隨機輸入 40,020 筆與 20,000 筆，差異皆 0）；全套未跑 |
+| 2026-12-25 | 外來文字壓成單行、入庫前之截斷不切開字元、日誌契約之驗證分工（帳本鐵則 14、REL-07／12／15）後全套（`npm test`） | **695 ✓、0 ✗、4 pending**（pending 為 `api-relate-bench-ai` 四角色）；新案對改前碼 9 ✗；自訂變異 49 項殺 47（餘 2 等價）；機械變異 265 項首輪殺 224，存活 41 項補案 30（重跑全殺）、等價 11；提示詞標準檔逐字相同；`dist/`、`docs/` 未重產 |
 | 2026-12-24 | 邊之逐欄比對改用抓取套件之 `canonOf`（REL-04）、評分之回覆欄取所採之票（STD-27）後單跑受影響之測試檔 | 17 檔 **370 ✓、0 ✗、0 pending**（逐檔依序跑，含 `unit-relate-package`、`-edges`、`-bench`、`-delete`、`-stage`、`-conflictcheck`、`-edgereview`）；全套未跑；`dist/`、`docs/` 未重產 |
 | 2026-12-08 | 主入口去掉 `export default`（鐵則 13；`composeNamespaces` 保留作載入期檢查；測試與 `g.mjs` 改 `import * as`）後全套（`npm test`） | **672 ✓、0 ✗、4 pending**（改前 671 ✓；增 1 案＝載入期檢查之涵蓋）；`dist/`、`docs/` 未重產 |
 | 2026-11-02 | 結構整理後全套（`npm test`）：原始碼移入 `src/`、補根目錄檔與 `toolg/`、`package.json` 依賴對齊、JSDoc 補齊、README 標頭與 Example、命令列用法字串改實際路徑、`sgud/` 改套件角度 | **551 ✓、0 ✗、4 pending**（pending 皆為 `api-relate-bench-ai` 四角色，未設 `WK_LIVE_AI=1` 不發真實請求）；整理前 548 ✓、0 ✗、4 pending（新增〈打包清單〉〈範例 g.mjs〉〈命令列用法為實際路徑〉三案） |
@@ -51,6 +55,7 @@
 | 檢定標準 RS1～RS10 之掃描、存量處置（逐單位回退、resolvable 結案） | 落地 | STD-06／22／25／26／29；`unit-relate-standards`、`unit-relate-stockfix`、`unit-relate-holds`、`unit-relate-audit` |
 | 衝突定義單一來源 `CONFLICT_DEFINITION` | 落地 | REL-14；`unit-relate-prompts`、`unit-relate-domain` |
 | 免費 AI 能力評分（四角色；通用題組 15／15／15／16 案） | 落地；命令列 `node src/bench/cli.mjs` | GEN-15／16；`unit-relate-bench`、`api-relate-bench-ai` |
+| 外來文字壓成單行（總覽之標題與清單列、提示詞區塊、日誌行、兩章之標題與理由、納入閘與核對件之理由）、待判原因之截斷不切開字元（3 處） | 落地（晚於 1.0.95）；`graph.json` 仍為原值，frontmatter 不另壓行（換行由序列化換成空格，其餘空白保留）；標題、概念、注意事項含半形空格以外之空白字元、連續空白或頭尾空白之筆記，其 RS4／RS6 檢核紀錄重核一次（README §19） | 帳本鐵則 14、REL-07／12／15；`unit-relate-stage`、`-domain`、`-log-contract`、`-reeval`、`-package`（⑤）、`-projection`、`-gate`、`-conflictcheck`、`-holds`、`-stockfix`、`-edgereview` |
 | 時刻字串須帶時差（存量處置套用、讀帳 since、還原／撤回之時鐘、維護段 nowIso、選件 since／until、完成期限設定、排入登錄之 at 只讀一次） | 落地（隨抓取套件 1.0.72；不合者寫入前拒收） | 帳本鐵則 12；`unit-relate-time-params` |
 
 ## 已知缺口與待辦

@@ -373,6 +373,23 @@ describe('unit-relate-edgereview', function() {
         assert.deepEqual([d2.rs6ReasonFixed, (await f.relations.get(e1.id)).reason, (await f.holds.get(holdKey(RS6.objectEdge, e1.id, RS6.std))).status], [1, R_NEW, 'resolved'])
     })
 
+    it('存量待判轉交衝突核對(邊其後成為衝突型):原因截至 120 碼元、不切開字元(切開者儲存層拒收,整段拋出)——RS4 待判登錄、原待判結案;恰滿者不截、多一字者截去', async () => {
+        const at = '2026-10-05T00:00:00+08:00'
+        const HEAD = '存量 RS2：' // 登錄時之原因開頭(7 碼元)
+        const cases = [['a', 'b', `${'理'.repeat(112)}😀後文`, '理'.repeat(112)], ['a', 'c', '理'.repeat(113), '理'.repeat(113)], ['b', 'c', '理'.repeat(114), '理'.repeat(113)]]
+        const edges = cases.map(([from, to]) => edge(from, to, C, 'placeholder'))
+        const e = env({ notes: ids(['a', 'b', 'c']), edges, relate: { standards: { edgeReview: { perRun: 0 } } } })
+        for (const [i, [, , why]] of cases.entries()) assert.equal(await queueEdgeReview(e.holds, edges[i], { std: 'RS2', why, at }), 'queued')
+        await e.run()
+        for (const [i, [, , , kept]] of cases.entries()) {
+            const h4 = await e.holds.get(holdKey(RS4.objectEdge, edges[i].id, RS4.std))
+            assert.deepEqual([h4.status, h4.reason, h4.reason.isWellFormed()], ['open', `存量 RS2（衝突型；由既有邊覆核轉交）：${HEAD}${kept}`, true], `第 ${i + 1} 例`)
+            const h6 = await e.holds.get(holdKey(RS6.objectEdge, edges[i].id, RS6.std))
+            assert.deepEqual([h6.status, h6.how], ['resolved', '邊為衝突型，存量 RS2 已轉交衝突核對（RS4 待判）'])
+        }
+        assert.equal((await e.holds.get(holdKey(RS4.objectEdge, edges[0].id, RS4.std))).reason.length, 140)
+    })
+
     it('現行理由確定不合格(含一般存量,不限存量排入者):送審時該項附「須以 change 改寫理由、不可 keep」(其餘項不附);兩席依指示改寫 → 過閘改寫(rs6StdFixed、檢核合格、待判結案);仍判 keep → 其 reason 不當理由用,std-retire;RS8 以兩端存量材料判(數字見於內容章者不誤判)、材料不可得之未能判定不據以撤出', async () => {
         // 規格:審查 A-A10;類別擴及一般存量——RS6「理由具體」之合格不得掩蓋 RS2／RS8 之確定性違反。keep 之 reason 未定義為關聯理由
         //   (提示詞只對 change 定義),不得拿來改寫邊(2026-10-05 主代理審核 R2 後改)

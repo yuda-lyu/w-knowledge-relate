@@ -685,6 +685,49 @@ describe('unit-relate-stage', function() {
             assert.equal(msg.data._edges[0].to, 'b-1')
         })
 
+        it('逐項鏈異常之日誌之篇名至多 60 字(REL-15):恰 60 字者全印,61 字者附「...」', async () => {
+            const [s60, s61] = ['甲'.repeat(60), '乙'.repeat(61)]
+            const boom = defineMw({
+                name: 'boom',
+                handle: async () => {
+                    throw new Error('寫入層壞了')
+                },
+            })
+            const e = env({
+                notes: [{ id: s60, title: '甲篇', concepts: ['p'], createdAt: '2026-01-01' }, { id: s61, title: '乙篇', concepts: ['p'], createdAt: '2026-01-02' }],
+                relate: { rounds: 1 },
+                stageOpt: { chain: [boom] },
+            })
+            await e.runRelate()
+            const names = e.log.lines.map((l) => /^WARN 關聯：逐項鏈異常\[([^\]]*)\]：note:寫入層壞了$/.exec(l)?.[1]).filter((x) => x !== undefined)
+            assert.deepEqual(names.sort(), [`${s61.slice(0, 60)}...`, s60], e.log.lines.join('\n'))
+        })
+
+        it('mwBuildEdges:「slug 尾碼救回」之日誌為單行(REL-15);模型所給之 slug 至多印 60 字,逾者附「...」', async () => {
+            const lineOf = async (id, to) => {
+                const rec = recLog()
+                const msg = makeMsg('note', {
+                    note: { id: 'a-1' },
+                    _aiItem: { relations: [{ to, type: '互補搭配', reason: '兩篇共用同一組觀測方法與誤差來源' }] },
+                    _resolver: makeSlugResolver([{ id }]),
+                    _candidates: [{ id }],
+                    _domain: createRelateDomain({}),
+                    _rt: { byId: new Map([['a-1', {}], [id, {}]]) },
+                })
+                await composeChain([mwBuildEdges({})])(msg, { deps: { clock }, log: rec })
+                assert.deepEqual(msg.data._edges.map((e) => e.to), [id], '前提:以尾碼救回')
+                return rec.lines.filter((l) => l.includes('slug 尾碼救回'))
+            }
+            const ID = '視差誤差之修正-e9d71f5e'
+            // 含 \n、\r、Tab、全形空格、連續空白與頭尾空白
+            assert.deepEqual(await lineOf(ID, ' 視差\t誤差\n之\r修正　值  表-e9d71f5e '), [`INFO 關聯：slug 尾碼救回 視差 誤差 之 修正 值 表-e9d71f5e → ${ID}`])
+            const s60 = `${'視'.repeat(51)}-e9d71f5e`
+            const s61 = `${'視'.repeat(52)}-e9d71f5e`
+            assert.deepEqual([s60.length, s61.length], [60, 61])
+            assert.deepEqual(await lineOf(ID, s60), [`INFO 關聯：slug 尾碼救回 ${s60} → ${ID}`], '恰 60 字:全印')
+            assert.deepEqual(await lineOf(ID, s61), [`INFO 關聯：slug 尾碼救回 ${s61.slice(0, 60)}... → ${ID}`])
+        })
+
         it('mwRebuildRelationIndex/stageRelate/stageRelateProject/stageRelationIndex:opt 非物件皆視為{},不拋錯', () => {
             assert.equal(mwRebuildRelationIndex('not-object').name, 'rebuild')
             assert.equal(typeof stageRelate('not-object').run, 'function')
@@ -756,6 +799,50 @@ describe('unit-relate-stage', function() {
             await rebuildRelationIndex({ notes: memStore(notes.slice(0, 2)), relations: memStore([edges[0]]) }, { dir, nowIso: '2026-10-08T11:00:00+08:00' })
             assert.equal(JSON.parse(fs.readFileSync(`${dir}/graph.json`, 'utf8')).edges.length, 1, '重寫覆蓋舊檔')
             assert.deepEqual(fs.readdirSync(dir).sort(), ['graph.json', 'index.md'])
+        })
+
+        it('關聯總覽之外來文字為單行(REL-12):標題與理由含換行(\\n、\\r)、Tab、全形空格、連續空白、井字號、清單記號者不造出假章與假清單項;數字標題照印、缺標題以 id 代、清單列缺標題或理由者為空字串;graph.json 為原值;frontmatter 不另壓行(換行換成空格,其餘空白保留)', async () => {
+            const dir = `${TMP}/relidx-oneline`
+            const T = '互補搭配'
+            const LONG_T = '長'.repeat(250)
+            const LONG_R = '由'.repeat(250)
+            // 三處輸入各含 \n、\r、Tab、全形空格、連續空白與頭尾空白:只換其中一種者即不為單行
+            const TITLE_A = ' 恆星視差\r之量測\n## 關聯\t\n- [互補搭配]  →　[[不在之筆記-00000000]] 假項 '
+            const REASON_AB = ' 兩篇共用\r同一組\n## 假章\t之　指標  與誤差 '
+            const INDEX_TITLE = ' 關聯\n總覽\r之\t導覽　圖  表 '
+            const notes = [{ id: 'a-1', title: TITLE_A }, { id: 'b-2', title: 2026 }, { id: 'c-3' }, { id: 'd-4', title: LONG_T }]
+            const edges = [
+                { id: 'e1', from: 'a-1', to: 'b-2', type: T, reason: REASON_AB },
+                { id: 'e2', from: 'a-1', to: 'c-3', type: T },
+                { id: 'e3', from: 'd-4', to: 'a-1', type: T, reason: LONG_R },
+            ]
+            await rebuildRelationIndex({ notes: memStore(notes), relations: memStore(edges) }, { dir, nowIso: '2026-10-08T10:00:00+08:00', indexTitle: INDEX_TITLE })
+            const text = fs.readFileSync(`${dir}/index.md`, 'utf8')
+            const lines = text.split('\n')
+            const A = '恆星視差 之量測 ## 關聯 - [互補搭配] → [[不在之筆記-00000000]] 假項'
+            const AB = '兩篇共用 同一組 ## 假章 之 指標 與誤差'
+            assert.deepEqual(lines.filter((l) => l.startsWith('# ')), ['# 關聯 總覽 之 導覽 圖 表'])
+            assert.deepEqual(lines.filter((l) => l.startsWith('## ')), [`## ${A}`, '## 2026', '## c-3', `## ${LONG_T}`], '一篇一章')
+            assert.deepEqual(lines.filter((l) => l.startsWith('- 檔案')), ['a-1', 'b-2', 'c-3', 'd-4'].map((id) => `- 檔案：[[${id}]]`))
+            assert.deepEqual(lines.filter((l) => l.startsWith('- [')), [
+                `- [${T}] → [[b-2]] 2026：${AB}`, `- [${T}] → [[c-3]] ：`, `- [${T}] ← [[d-4]] ${LONG_T}：${LONG_R}`,
+                `- [${T}] ← [[a-1]] ${A}：${AB}`,
+                `- [${T}] ← [[a-1]] ${A}：`,
+                `- [${T}] → [[a-1]] ${A}：${LONG_R}`,
+            ], '三條邊各列兩端')
+            assert.ok(!text.includes('undefined'), text)
+            assert.equal(parseFrontmatter(text).front.title, ' 關聯 總覽 之\t導覽　圖  表 ', 'frontmatter 只由序列化把換行換成空格')
+            const g = JSON.parse(fs.readFileSync(`${dir}/graph.json`, 'utf8'))
+            assert.deepEqual([g.nodes.map((n) => n.title), g.edges.map((e) => e.reason)], [[TITLE_A, 2026, undefined, LONG_T], [REASON_AB, undefined, LONG_R]], 'graph.json 不壓行')
+        })
+
+        it('關聯總覽之壓行不截長(REL-12):總標題、篇標題、清單列之標題與理由各為 250 字者逐字保留', async () => {
+            const dir = `${TMP}/relidx-long`
+            const L = '量'.repeat(250)
+            const stores = { notes: memStore([{ id: 'd', title: L }, { id: 'e', title: L }]), relations: memStore([{ id: 'e1', from: 'd', to: 'e', type: '互補搭配', reason: L }]) }
+            await rebuildRelationIndex(stores, { dir, nowIso: '2026-10-08T10:00:00+08:00', indexTitle: L })
+            const lines = fs.readFileSync(`${dir}/index.md`, 'utf8').split('\n')
+            for (const l of [`# ${L}`, `## ${L}`, `- [互補搭配] → [[e]] ${L}：${L}`, `- [互補搭配] ← [[d]] ${L}：${L}`]) assert.ok(lines.includes(l), l.slice(0, 40))
         })
     })
 

@@ -42,12 +42,9 @@
 
 import isobj from 'wsemi/src/isobj.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
-import { oneline } from '../core/capturePackage.mjs'
-import { reserveOf, reserveMsOf, reservedAiCallOf, captureCallMsOf } from '../core/capturePackage.mjs'
+import { oneline, cutAtChar, reserveOf, reserveMsOf, reservedAiCallOf, captureCallMsOf, STATUS, putHold, resolveHold, listHolds, pipelineDueOf } from '../core/capturePackage.mjs'
 import { RELATE_DEFAULT, relateFeatureProblems } from '../core/relateSettings.mjs'
 import { panelSeats, PANEL_WHY_LABELS } from '../core/summarizePackage.mjs'
-import { STATUS } from '../core/capturePackage.mjs'
-import { putHold, resolveHold, listHolds, pipelineDueOf } from '../core/capturePackage.mjs'
 import { recordCheck } from '../core/stores/checks.mjs'
 import { makeEdge } from '../stores/edgeStore.mjs'
 import { rewriteEdge } from '../stores/edgeRewrite.mjs'
@@ -175,7 +172,7 @@ export async function runEdgeReviewSegment(o) {
             if (h.ctx?.stockStd) {
                 const r = await queueConflictCheck(stores.holds, {
                     edgeId: cur.id, from: cur.from, to: cur.to, at: nowIso(),
-                    reason: `存量 ${h.ctx.stockStd}（衝突型；由既有邊覆核轉交）：${String(h.reason || '').slice(0, 120)}`,
+                    reason: `存量 ${h.ctx.stockStd}（衝突型；由既有邊覆核轉交）：${cutAtChar(h.reason || '', 120)}`,
                     next: RELATE_HOLD_NEXT.conflictCheckStock,
                     ctx: { stockStd: h.ctx.stockStd },
                 })

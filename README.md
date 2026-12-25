@@ -468,7 +468,7 @@ fs.rmSync(workDir, { recursive: true, force: true }) //清掉示範用之目錄
 | 變更之通知 | ctx 旗標(`RELATE_CTX_FLAGS`;**只在同一條管線內**有效):`relateEdges`＝本輪邊之實際異動數(新增、可見欄位改變、撤出;每筆寫入只計一次)、`relateBlocked`＝邊庫世代不符(本輪不寫、投影略過);跨套件一律以記錄欄與帳為準 |
 | 已關聯之判定 | `isRelated(note)`(＝`relatedAt` 非空)、`relatePendingOf(notes)`(未關聯篇數);讀關聯者取這兩個函數,不另寫判準 |
 | 執行摘要 | run.json 中段名「關聯」之段,其 `sub` 為 `relate`／`project`／`relationIndex` 之 report;鍵之全集見 `RELATE_REPORT_KEYS`(`logContract.mjs`) |
-| 日誌 | 外部巡檢所需之字樣與正則:`RELATE_LOG_KNOWN`(已知常態)、`RELATE_LOG_MUST_SEE`(一律須見)、`RELATE_LOG_PARSE`(run.json 缺時之退路;依固定格式摘要);皆以實際日誌驗證 |
+| 日誌 | 外部巡檢所需之字樣與正則:`RELATE_LOG_KNOWN`(已知常態)、`RELATE_LOG_MUST_SEE`(一律須見)、`RELATE_LOG_PARSE`(run.json 缺時之退路;依固定格式摘要);本套件所發者以實際日誌驗證,核心件之其餘字樣由抓取套件驗證 |
 | 還原閘 | 還原筆記時,筆記本身之標準判定由呼叫端注入(`deps.noteGate`;摘要套件之 `createNoteRestoreGate({ stores, vocab, clock })` 之產物 `{ check({ record, md }), hold(record, results) }`);邊之還原經本套件之納入閘(§13) |
 
 ---
@@ -479,7 +479,7 @@ fs.rmSync(workDir, { recursive: true, force: true }) //清掉示範用之目錄
 npm i w-knowledge-relate
 ```
 
-依賴套件(`dependencies`,隨本套件一併安裝):w-knowledge-capture、w-knowledge-summarize、wsemi。
+依賴套件(`dependencies`,隨本套件一併安裝):w-knowledge-capture、w-knowledge-summarize、wsemi。執行環境須 Node.js 24 以上(wsemi 之要求)。
 
 | 外部程式 | 用途 | 沒有時 |
 |---|---|---|
@@ -844,7 +844,7 @@ node <mocha 路徑>/bin/mocha.js --timeout 180000 test/<檔名>      # 單檔
 | 提示詞 | `unit-relate-domain`、`unit-relate-prompts` | 四支提示詞 × 兩組詞彙之逐字契約(golden)、領域句之唯一落點、提示詞覆寫 |
 | 檢定標準 | `unit-relate-{registry,audit,stockfix}` | 標準之登記(執行處之檔與函數存在、版本單一來源)、存量掃描(與新進閘同一判定、豁免、AI 標準)、存量處置(預演／套用／回驗／回退、處置帳) |
 | 物件與組裝 | `unit-relate-object`、`unit-relate-assembly`、`unit-relate-entry`、`unit-relate-package` | 物件之子階段序列、錨點路由與固定格式摘要;總組裝與執行期件之逐鍵檢核、domain 與提示詞、啟用功能之檢核、網路判斷、席位與調度層事件、每輪掃描;入口匯出;**套件邊界、依賴、發布面(不設 `exports` 與 `files`、`.npmignore`、`LICENSE`)、`npm pack --dry-run` 之打包清單、範例 `g.mjs` 離線可執行且 README 含其全文、發布內容不帶宿主之痕跡、預設領域中立、舊名、沿革與面向使用者之字樣**(判準取抓取套件之 `test/tools/historyMarks`,四套件同一份;不以名指下游之工作) |
-| 契約與流程 | `unit-relate-log-contract`、`unit-flow-relate`、`unit-relate-contract` | 日誌字樣、正則與 report 鍵對實際產出;真 LMDB 上兩輪之完整流程;下游可讀之產物格式、標準於各寫入入口同一判定、上游之變更通知與 ctx 旗標、兩份依賴契約 |
+| 契約與流程 | `unit-relate-log-contract`、`unit-flow-relate`、`unit-relate-contract` | 本套件所發之日誌字樣、正則與 report 鍵對實際產出(核心件之其餘字樣由抓取套件驗證);真 LMDB 上兩輪之完整流程;下游可讀之產物格式、標準於各寫入入口同一判定、上游之變更通知與 ctx 旗標、兩份依賴契約 |
 | 時刻參數 | `unit-relate-time-params` | 接受時刻字串之入口須帶時差(§12〈時刻字串須帶時差〉):不合者任何寫入之前拒收、不改寫資料;子行程於 UTC、台北、紐約(`test/tools/timeZoneProbe.mjs`)同一輸入得同一結果 |
 | 評分 | `unit-relate-bench`、`api-relate-bench-ai` | 評分角色與題組、命令列用法字串為實際可執行之路徑;真 AI(`WK_LIVE_AI=1` 才跑) |
 
@@ -932,6 +932,23 @@ createKnowledgeRelate({
 席位之「未設即沿用」只在 `core/relateSettings` 之 `relateSeatOf`(各段、判定小組之定義與席位檢核同讀);物件之階段名與子階段鍵即日誌契約 `RELATE_REPORT_KEYS`(同一實體)。
 
 ## 19. 升級注意(行為變更)
+
+### Breaking changes:關聯總覽、提示詞與日誌之外來文字壓成單行;必看字樣增五項
+
+依賴下限:`w-knowledge-capture` ^1.0.107、`w-knowledge-summarize` ^1.0.97、`wsemi` ^1.9.127。執行環境須 Node.js 24 以上(`wsemi` 之要求)。
+
+- **關聯總覽**:`index.md` 之標題、各篇標題、清單列之標題與理由,其換行與連續空白壓成一個空格(修前換行造出假章與假清單項);清單列缺標題或理由者為空字串(修前理由印 `undefined`)。`graph.json` 仍為原值。
+- **提示詞之區塊**:標題、概念、注意事項壓成單行,缺標題者為空字串。其餘只有含半形空格以外之空白字元(換行、Tab、全形空格、不換行空格等)、連續空白或頭尾空白之值改變。
+- **檢核紀錄重核一次**:開啟衝突核對(RS4)或既有邊覆核(RS6)者,上列值改變之筆記,其邊之檢核紀錄失效(含使用者裁示所記者),於各自之配額內重核(會呼叫 AI)。
+- **隨摘要套件之切章讀法**:
+  - 程式碼區塊內之 `## 關聯`、`## ⚠ 衝突與反例` 不再當成投影章;投影章之後由一級標題起之段落保留,投影章移到其後。修前重投影時兩者皆刪除。
+  - 「關聯」「⚠ 衝突與反例」之標題縮排 1 至 3 格、`##` 後為多個空白或 Tab、或以 `#` 結尾者,修前為一般內容,現視為投影章,重投影時移除。已投影過之筆記先把原檔另存到 `relate-manual/` 並告警一次;未投影過者不另存。
+  - 已知限制:筆記有未關閉之圍欄,而投影章之後另加了含同類圍欄之內容時,圍欄重新配對,舊投影章可能落在程式碼區塊內而不再移除(重投影時於文末另加新章;邊全部撤除後舊章仍在)。關閉該圍欄後再投影即恢復為一章。
+  - 核對所讀之材料隨之改變者,檢核紀錄亦重核一次:核心知識或適用條件之程式碼區塊含清單列(不再當成要點)、其要點以圍欄起首(清單記號後接三個以上之反引號或 `~`;該要點不再讀到)、章內之程式碼區塊含 `## ` 行、章標題為上述寫法、章內有單獨一行 `##`(空標題;該章止於該行,其後之要點或重點不再讀到)、夾有單獨 CR 換行(單獨之 CR 現亦為換行,其後之 `## ` 行成為章標題;下列紮根材料亦同)。
+  - 理由數字之紮根材料(RS8)隨之改變:來源章、投影章之後由一級標題起之段落,以及程式碼區塊內含來源章或投影章之名者其區塊後之文字,改為納入;投影章標題為上述寫法者,其文字不再納入。
+- **日誌**:「逐項鏈異常」「slug 尾碼救回」為單行;後者之 slug 逾 60 字時附「...」。
+- **`RELATE_LOG_MUST_SEE` 增五項**:「無法讀取鎖檔」「無法建立鎖檔」「無法刪除殘留之鎖檔」「釋放執行鎖失敗」「仍有逾時而未落定之階段」。自行抄寫字樣之巡檢須同步。
+- **待判原因之截斷不切開字元**:長度可能比上限少 1。修前切開時登錄寫入失敗;既有邊覆核轉交衝突核對時,整個關聯子階段拋出。
 
 ### Breaking changes:入口不再有 default 匯出;以原始碼路徑取用者改 `import * as`
 
