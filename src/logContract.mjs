@@ -34,6 +34,10 @@ export const RELATE_LOG_KNOWN = Object.freeze([
     `次未評完（尚有 \\d+ 條未判），已登錄待判（${RS5.std}）`,
     // 投影之 md 讀不到(留帳、下輪補投;project 之 failed／backlog 由巡檢之專屬判準列示)
     '關聯投影：\\d+ 篇 md 讀不到',
+    // 投影之 md 於讀取後被改動(使用者正在編修;不覆寫、留帳、下次補投;project 之 mdChanged 列示)
+    '關聯投影：\\d+ 篇之 md 於讀取後被改動',
+    // 投影之 md 寫檔失敗(多為該檔正被他程式開著;維持原內容、留帳、下次補投;project 之 writeFailed 列示)
+    '關聯投影：\\d+ 篇之 md 寫檔失敗',
     // 批次 AI 機制所發者(正向、反向、輪巡、重評用之:全鏈失敗——免費模型之輸出截斷是常態,失敗者記 tries 排隊尾、永不丟,真的大量發生時
     //   由待關聯積壓等判準反映;批次例外;時間預算守門)
     ...AI_BATCH_LOG_KNOWN,
@@ -52,6 +56,8 @@ export const RELATE_LOG_MUST_SEE = Object.freeze([
     // 邊庫之完整性與手改:世代不符(本段與投影停寫)、懸空邊(端點不在筆記庫亦無刪除紀錄)、帳檔損壞(已隔離)、投影之手改另存、
     //   型別不在現行清單(未宣告之改名或移除)——行內含 slug 或型別名
     '關聯邊庫世代不符', '關聯懸空邊', '關聯帳檔損壞', '關聯投影手改另存', '關聯型別不在現行清單',
+    // 投影之 md 屬性區塊讀不到或不完整(該篇未寫、留帳;須由使用者修正檔首之屬性區塊——行內含 slug)
+    '篇之 md 屬性區塊讀不到或不完整',
     // 重評守門(待重評篇數逾門檻而本輪不開工;須使用者確認後重設基準)
     '關聯重評守門',
     // 刪除、還原、撤銷停在中途(墓碑在而記錄在、封存未歸檔、記錄已刪而 md 仍在;須使用者續作——行內含 slug)
@@ -116,8 +122,9 @@ export const RELATE_REPORT_KEYS = Object.freeze({
             'reverseQueued', 'reverseTargets', 'reverseEdges', 'reverseDropped', 'reverseDeferred', 'reversePending',
             'aborted', 'stopped', 'failedBatches', 'missed', 'chainFailed', 'aiAttempts', 'pending', 'changedPending', 'dirtyBacklog',
         ]),
-        // 投影:blocked(邊庫世代不符而不投影;關聯段已判定者只有此鍵,投影段自判者另有 backlog);待投影帳空者 projected～manual 皆 0
-        project: Object.freeze(['projected', 'changed', 'failed', 'gone', 'manual', 'backlog', 'blocked']),
+        // 投影:blocked(邊庫世代不符而不投影;關聯段已判定者只有此鍵,投影段自判者另有 backlog);待投影帳空者 projected～manual 皆 0;
+        //   frontMissing(屬性區塊讀不到或不完整而未寫)、mdChanged(讀取後被改動而未寫)、writeFailed(寫檔失敗而未寫)有此類才附
+        project: Object.freeze(['projected', 'changed', 'failed', 'gone', 'manual', 'frontMissing', 'mdChanged', 'writeFailed', 'backlog', 'blocked']),
         // 總覽重建:無 detail
         relationIndex: Object.freeze([]),
     }),

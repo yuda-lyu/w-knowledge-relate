@@ -39,20 +39,23 @@
 //   rt.admitSurfaced(checkEdge,合併時無材料而不判 RS8)不過者不升任(stores/edgeStore mergeEdge 之 admit),計 edgeSurfaceRejected。
 // 【下游已處理之筆記】新衝突與內容變更觸及下游處理時刻 extractedAt 非空之筆記者另計(conflictTouchExtracted／changedTouchExtracted;
 //   extractedAt 為摘要套件筆記記錄之資料契約,由讀筆記之下游寫入)——只計數與 INFO,下游自行偵測並處置其產物。
+// 【範圍、停止條件、批量與開關】opt 所給者於建構時驗、設定所給者於本段開工前驗(任何讀寫與 AI 呼叫之前;含未啟用之段者),給了而無效即拋;
+//   生效值之單一讀法在 core/relateOptions(各段同讀)。
 // 【ctx 旗標(logContract 之 RELATE_CTX_FLAGS)】edgesChanged＝本輪邊之實際異動數(新增、可見欄位改變、撤出;每筆寫入只計一次)、
 //   blocked＝邊庫世代不符(投影子階段據以略過)。
 // 【邊之產出鏈(stores/edgeProvenance)】本段每輪建一個產出者工廠 rt.prov(stamp 取本段 ctx.stamp,同該輪 run.json;提示詞指紋取每輪依賴
 //   deps.promptFpOf,未注入即無指紋),各段寫邊時以 rt.prov.make 組 produced 交 persistEdge／rewriteEdge 之 o.produced:正向(relate)、反向(reverse)、
 //   輪巡(relate)、重評(reeval)、衝突核對(conflict-check)、既有邊覆核(edge-review)、型別改名(standards-fix)。手組 rt 而未給 prov 者不寫產出鏈。
 
-import isobj from 'wsemi/src/isobj.mjs'
+import isarr from 'wsemi/src/isarr.mjs'
 import { noteConsumedOf } from '../core/capturePackage.mjs'
-import { oneline } from '../core/capturePackage.mjs'
-import { runAiBatchStage } from '../core/summarizePackage.mjs'
+import { oneline, cmp } from '../core/capturePackage.mjs'
+import { runAiBatchStage, strictReader, boolOf, funOf } from '../core/summarizePackage.mjs'
 import { applyTaps, makeMsg, runChainOverMsgs, stdReport, stageFields } from '../core/capturePackage.mjs'
 import { reserveOf, reserveMsOf, reservedAiCallOf, captureCallMsOf } from '../core/capturePackage.mjs'
 import { STATUS } from '../core/capturePackage.mjs'
-import { RELATE_DEFAULT, relateSeatOf } from '../core/relateSettings.mjs'
+import { relateSeatOf, relateSeatsOf } from '../core/relateSettings.mjs'
+import { RELATE_RANGE_KEYS, RELATE_STAGE_OPT_KEYS, relateRangeOf, checkOwnRange } from '../core/relateOptions.mjs'
 import { RELATE_CTX_FLAGS } from '../logContract.mjs'
 import { typeRankOf, createMutex, buildAdjacency, conflictNeighborsOf, generationMismatchOf } from '../stores/edgeStore.mjs'
 import { createEdgeProvenance } from '../stores/edgeProvenance.mjs'
@@ -76,11 +79,17 @@ import { runReevalSegment, reevalChainOf } from './reevalSegment.mjs'
 import { runConflictCheckSegment } from './conflictCheckSegment.mjs'
 import { runEdgeReviewSegment } from './edgeReviewSegment.mjs'
 
+/** 正向段之保留時間之稱呼(錯誤訊息用) */
+const FWD_RESERVE = '關聯正向段之 reserveMs'
+
 /**
  * 關聯子階段(批次 AI 由摘要套件之 aiBatchStage 調度;逐項結果進動作鏈)。hook 錨點:relate.relate.{buildEdges, markDirty, persistEdges,
  * queueReverse, markRelated};重評鏈 relate.reeval.{verdict, agree, apply, markReviewed}(於建構期組好)
  *
- * @param {Object} [opt={}] 輸入設定物件，非物件則視為{}
+ * 決定範圍、停止條件、批量與開關之鍵(下列整數與布林)給了而無效即拋,opt 者於建構時、設定者於開工前(任何讀寫與 AI 呼叫之前);同一鍵於 opt 與設定
+ * 同一判準(core/relateOptions)。給了 chain 者,tap 與 maxRelationsPerNote 不起作用(只作用於內建鏈),仍照驗
+ *
+ * @param {Object} [opt={}] 輸入設定物件，未給(undefined、null)視為{}；只收下列各鍵與階段契約欄位(name、onError、when、enabled、timeoutMs、always)
  * @param {Array} [opt.chain] 輸入自組動作鏈(defineMw 產物陣列)，未給則以 tap 組裝預設鏈
  * @param {Object} [opt.tap] 輸入認名掛載規格(applyTaps 之 taps)
  * @param {Array} [opt.reevalChain] 輸入自組之重評鏈(整條置換),未給則以 reevalTap 組裝預設之重評鏈
@@ -103,9 +112,10 @@ import { runEdgeReviewSegment } from './edgeReviewSegment.mjs'
  * @param {Number|Function} [opt.reserveMs] 輸入保留給後段之毫秒數(非負)，或 (ctx) => 毫秒數(每輪求值):正向段與選配段(反向、輪巡、重評、既有邊覆核、
  *   衝突核對)扣保留後剩餘不足一次呼叫即不開工(正向段於每輪開工前亦判,不足即少做幾輪;開工前即不足 → 本輪延後,detail.forwardDeferred)、
  *   每次 AI 呼叫以「剩餘−保留」封頂;由組裝者注入,本段不讀他工作之設定。未給則取每輪依賴之 ctx.deps.reserveMs(皆未給為 0,此時正向段行為同
- *   扣保留前;不合者於該段開工時拋出,正向段為本段開工時)
+ *   扣保留前;不合者於本段開工時拋出,先於任何讀寫)
  * @returns {Object} 回傳 stage 物件 { name, run }
- * @throws {Error} tap 或 reevalTap 對不上錨點、掛載規格不合時拋出(建構期)
+ * @throws {Error} opt 給了而非一般物件、含不認得之鍵、任一整數或開關給了而無效、chain／reevalChain 給了而非陣列、callAI 給了而非函數、
+ *   tap 或 reevalTap 對不上錨點、掛載規格不合時拋出(建構期)
  * @example
  * let dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rel-'))
  * let mem = (rows) => {
@@ -155,14 +165,19 @@ import { runEdgeReviewSegment } from './edgeReviewSegment.mjs'
 export function stageRelate(opt = {}) {
 
     //check
-    if (!isobj(opt)) {
-        opt = {}
-    }
+    const rd = strictReader('stageRelate', opt, 'opt', RELATE_STAGE_OPT_KEYS)
+    opt = opt ?? {}
+    checkOwnRange(rd)
+    boolOf(rd, 'enabled', null) // 由階段執行器讀(stageFields 原樣帶出);無效者不得視為啟用
+    funOf(rd, 'callAI')
+    if (opt.reserveMs !== undefined && opt.reserveMs !== null) reserveMsOf(opt.reserveMs, FWD_RESERVE)
 
-    const chain = opt.chain || applyTaps(
-        [mwBuildEdges(opt), mwMarkDirty(opt), mwPersistEdges(opt), mwQueueReverse(opt), mwMarkRelated(opt)],
+    // 自組鏈給了者,內建鏈(含 maxRelationsPerNote)與 tap 不起作用而仍照建:其餘選項給錯者一樣於建構時拋
+    const builtin = applyTaps(
+        [mwBuildEdges({ maxRelationsPerNote: opt.maxRelationsPerNote }), mwMarkDirty(), mwPersistEdges(), mwQueueReverse(), mwMarkRelated()],
         opt.tap, { chainName: 'relate.relate' },
     )
+    const chain = rd.strict('chain', null, isarr, 'an array') ?? builtin
     // 重評鏈於建構期組好(插件之錨點對不上即拋,不等重評段開工才發現)
     const reevalChain = reevalChainOf(opt)
 
@@ -172,6 +187,11 @@ export function stageRelate(opt = {}) {
             const { stores, settings, ai, dirs, clock } = ctx.deps
             const log = ctx.log
             const domain = opt.domain || ctx.deps.domains.relate
+            // 範圍、停止條件、批量與開關之生效值:全部鍵(含各選配段者)於任何讀寫與 AI 呼叫之前驗過(檔頭;core/relateOptions)
+            const range = relateRangeOf('stageRelate', RELATE_RANGE_KEYS, opt, settings)
+            relateSeatsOf(settings) // 席位所在之各節逐節驗(給錯者不得當成未設而沿用他席)
+            // 保留給後段之時間(正向段;不合者於此拋,不等到讀寫之後)
+            const fwdKeep = reserveMsOf(opt.reserveMs ?? ctx.deps.reserveMs, FWD_RESERVE)(ctx)
             const nowIso = clock.iso8()
             const ledgers = openRelateLedgers(dirs.state, { stamp: clock.stamp8(), log })
             const allNotes = await stores.notes.select()
@@ -188,7 +208,7 @@ export function stageRelate(opt = {}) {
             // 邊之產出鏈(stores/edgeProvenance 檔頭):stamp 取本段 ctx.stamp(與 run.json 同值;輪次外之呼叫無);提示詞指紋取每輪依賴之 deps.promptFpOf(未注入即無指紋)
             const prov = createEdgeProvenance({ stamp: ctx.stamp ?? null, nowIso: () => clock.iso8(), promptFpOf: ctx.deps.promptFpOf })
             // ②③④ 維護(早於「筆記不足 2 篇」之提前返回:清理與補帳不因無新工作而跳過)
-            const edgeReviewOn = (opt.edgeReview ?? settings.relate.standards.edgeReview.enabled) === true
+            const edgeReviewOn = range.edgeReview
             const m = await maintainRelations({ stores, edges: edges0, byId, ledgers, domain, stateDir: dirs.state, nowIso, log, edgeReviewOn, prov })
             const base = { typeRenamed: m.typeRenamed, typeOffList: m.typeOffList, typeOffListQueued: m.typeOffListQueued, retired: m.retired, dangling: m.dangling, changedSeen: m.changedSeen, changedTouchExtracted: m.changedTouchExtracted }
             // ⑤ 刪除、還原、撤銷之半狀態(檔頭):每輪發必看字樣;墓碑在而記錄在之篇不是本段之對象(live 以外)
@@ -202,8 +222,8 @@ export function stageRelate(opt = {}) {
                 return stdReport({ stats: { in: 0, out: 0, skip: 0, fail: 0, aiCalls: 0 }, detail: { ...base, targets: 0, edges: 0, conflicts: 0, pending: relatePendingOf(allNotes) } })
             }
 
-            const K = opt.candidatesPerTarget ?? settings.relate.candidatesPerNote
-            const quota = opt.reversePerRun ?? settings.relate.reverse.perRun ?? RELATE_DEFAULT.reverse.perRun
+            const K = range.candidatesPerTarget
+            const quota = range.reversePerRun
             const keysCache = new Map()
             const keysOf = (n) => {
                 let k = keysCache.get(n.id)
@@ -245,7 +265,7 @@ export function stageRelate(opt = {}) {
                 reverseOn: quota > 0,
                 reverseIndex: () => revIndex || (revIndex = createReverseIndex(live, { keysOf, K, excludeOf: conflictOf })),
                 // 檢定標準 RS4:啟用時正向／反向／輪巡之新衝突交衝突核對段(stages/conflictCheckSegment)
-                conflictCheckOn: (opt.conflictCheck ?? settings.relate.standards.conflictCheck.enabled) === true,
+                conflictCheckOn: range.conflictCheck,
                 pendingConflicts: [],
             }
             // 衝突核對開啟須 holds 與 checks 集合(提案之持久、核對之待判與檢核紀錄);開工即驗,不等到提案出現才拋
@@ -256,7 +276,6 @@ export function stageRelate(opt = {}) {
             //   開工前判一次(fwdDeferred)、每輪開工前由 harness 以 fwdBatchStop 守門,每次呼叫經抓取套件之 reservedAiCallOf——進門、預算取小、嘗試之間以續派門檻可中止
             const call = relateAiCallOf({ ai, callAI: opt.callAI })
             const fwdSeat = relateSeatOf(settings, 'relate')
-            const fwdKeep = reserveMsOf(opt.reserveMs ?? ctx.deps.reserveMs, '關聯正向段之 reserveMs')(ctx)
             const fwdTime = reserveOf(ctx, fwdKeep)
             // 開工門檻:有保留時為席位首家之單次逾時(同選配段;captureCallMsOf,席位 timeoutMs 優先);未保留時為 0——守門只剩整輪逾期,與扣保留前完全相同
             const fwdMinMs = fwdKeep > 0 ? captureCallMsOf(settings, fwdSeat) : 0
@@ -265,11 +284,10 @@ export function stageRelate(opt = {}) {
             const fwdBatchStop = fwdKeep > 0 ? () => live.some(inPool) && fwdStop() : fwdStop
             const askFwd = reservedAiCallOf(call, fwdTime, { firstMs: fwdMinMs })
             const callFwd = (p, c) => askFwd(p, c, { spec: fwdSeat, seat: 'proposer', segment: 'forward' })
-            // 開工前:有待處理者而扣保留後剩餘不足一次呼叫 → 本輪不開工(輪數 0:不取件、不呼叫、不記 relateTries),新筆記留在池中下輪再做;
-            //   輪數不是正整數(opt.rounds 打錯)者不在此判,照舊交批次執行器檢核而拋錯,不被延後吞掉
-            const fwdRounds = opt.rounds ?? settings.relate.rounds
+            // 開工前:有待處理者而扣保留後剩餘不足一次呼叫 → 本輪不開工(輪數 0:不取件、不呼叫、不記 relateTries),新筆記留在池中下輪再做
+            const fwdRounds = range.rounds
             const fwdWaiting = live.filter(inPool).length
-            const fwdDeferred = fwdKeep > 0 && Number.isInteger(fwdRounds) && fwdRounds > 0 && fwdWaiting > 0 && !fwdTime.canStart(fwdMinMs)
+            const fwdDeferred = fwdKeep > 0 && fwdRounds > 0 && fwdWaiting > 0 && !fwdTime.canStart(fwdMinMs)
             if (fwdDeferred) log.info(`關聯正向段：扣保留時間後剩餘時間不足一次呼叫（${Math.round(fwdMinMs / 1000)}s），本輪延後（待處理 ${fwdWaiting} 篇）`)
 
             /**
@@ -318,14 +336,14 @@ export function stageRelate(opt = {}) {
             const isValidFwd = validOf(fwdBatch)
             const r = await runAiBatchStage({
                 log,
-                batchSize: opt.batchSize ?? settings.relate.notesPerCall,
-                parallel: opt.parallel ?? settings.ai.parallel,
+                batchSize: range.batchSize,
+                parallel: range.parallel,
                 rounds: fwdDeferred ? 0 : fwdRounds,
                 shouldStop: fwdBatchStop,
                 // relateTries 升冪(隊頭防阻塞:slug 永遠解析不過、屢次未涵蓋或批次屢敗者排隊尾——不佔名額也不丟)→ createdAt 升冪
                 pickPool: async (limit) => live
                     .filter(inPool)
-                    .sort((a, b) => (a.relateTries || 0) - (b.relateTries || 0) || String(a.createdAt).localeCompare(String(b.createdAt)))
+                    .sort((a, b) => (a.relateTries || 0) - (b.relateTries || 0) || cmp(String(a.createdAt), String(b.createdAt)))
                     .slice(0, limit),
                 buildPrompt: async (batch) => {
                     const candidateMap = new Map(batch.map((t) => [t.id, pickCandidates(t, live, K, { exclude: conflictOf(t.id), keysOf })]))
@@ -384,10 +402,10 @@ export function stageRelate(opt = {}) {
                 }
                 const order = [...groups.entries()].map(([oid, ps]) => ({
                     o: byId.get(oid),
-                    page: ps.sort((a, b) => b.score - a.score || String(byId.get(b.n)?.createdAt).localeCompare(String(byId.get(a.n)?.createdAt))).slice(0, K),
+                    page: ps.sort((a, b) => b.score - a.score || cmp(String(byId.get(b.n)?.createdAt), String(byId.get(a.n)?.createdAt))).slice(0, K),
                     minTries: Math.min(...ps.map((x) => x.tries || 0)),
                     oldest: ps.reduce((mm, x) => (!mm || x.at < mm ? x.at : mm), ''),
-                })).sort((a, b) => a.minTries - b.minTries || a.oldest.localeCompare(b.oldest) || (a.o.id < b.o.id ? -1 : 1)).slice(0, quota)
+                })).sort((a, b) => a.minTries - b.minTries || cmp(a.oldest, b.oldest) || (a.o.id < b.o.id ? -1 : 1)).slice(0, quota)
                 const pageOf = new Map(order.map((g) => [g.o.id, g.page]))
                 const res = await runner.run({
                     items: order.map((g) => ({ note: g.o, candidates: g.page.map((p) => byId.get(p.n)), data: { _page: g.page } })),
@@ -400,7 +418,7 @@ export function stageRelate(opt = {}) {
             }
 
             // ── 輪巡段(檢定標準 RS10;舊×舊候選涵蓋:已關聯之舊筆記逐頁往候選清單後段比對;配額 relate.rotation.perRun,預設 0) ──
-            const rotQuota = opt.rotationPerRun ?? settings.relate.rotation.perRun ?? RELATE_DEFAULT.rotation.perRun
+            const rotQuota = range.rotationPerRun
             const rot = { deferred: false, exhausted: 0, picked: 0, ran: null }
             if (rotQuota > 0) {
                 const runner = createRelateQueueRunner({ ctx, settings, opt, domain, log, seat: relateSeatOf(settings, 'rotation'), segment: 'rotation', label: '輪巡', reserveLabel: '關聯輪巡段之 reserveMs', call, validOf, applyVia })

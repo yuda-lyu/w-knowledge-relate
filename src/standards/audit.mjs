@@ -25,7 +25,7 @@ import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import { STATUS, createStandardsTally, standardsScanOf } from '../core/capturePackage.mjs'
-import { readMd, noteMaterialText } from '../core/summarizePackage.mjs'
+import { readMd, noteMaterialText, strictReader, countOf, boolOf, funOf, strListOf } from '../core/summarizePackage.mjs'
 import { aiStandardRowOf } from '../core/stores/checks.mjs'
 import { checkEdge, edgeInfoOf } from './edgeStandards.mjs'
 import { gateCtxOf } from './edgeGate.mjs'
@@ -47,6 +47,9 @@ const CHECKED_STDS = Object.freeze([RS4.std, RS6.std])
 
 /** opt.material 為 false 時 RS8 之未能判定說明 */
 const NO_MATERIAL_DETAIL = '未讀筆記材料（material:false），數字紮根無從判定'
+
+/** auditRelateStandards 之 opt 之可用鍵 */
+const AUDIT_OPT_KEYS = Object.freeze(['only', 'material', 'materialOf', 'onNote', 'maxIds'])
 
 /** 待判登錄之物件種類(邊) */
 const EDGE_OBJECT = RS6.objectEdge
@@ -70,19 +73,21 @@ function auditDomainOf(d) {
  *
  * @param {Object} deps 輸入 { stores:{ relations, notes, holds?, checks? }, domain(關聯 domain;判定之型別清單與空泛片語), locale?(語言設定;RS3 只適用於
  *   臺灣正體,其餘逐邊列不適用;未給＝正體) }
- * @param {Object} [opt={}] 輸入設定物件
- * @param {Array} [opt.only] 輸入只跑這些標準 id(未給或空陣列＝全部:逐件判定之標準與 AI 標準之列;不認得之 id 略過)
+ * @param {Object} [opt={}] 輸入設定物件，未給(undefined、null)視為{}；只收下列各鍵
+ * @param {Array} [opt.only] 輸入只跑這些標準 id(未給＝全部:逐件判定之標準與 AI 標準之列;空陣列＝一項都不選,不讀任何集合、counts.edges 為 0;
+ *   不認得之 id 略過)
  * @param {Boolean} [opt.material=true] 輸入 RS8 是否讀兩端筆記之材料;false 時理由含數字之邊記未能判定(給了 materialOf 者以之為準)
  * @param {Function} [opt.materialOf] 輸入 (筆記記錄) => 材料字串｜null(不可得):呼叫端已有之材料(與他段共用一次走訪;本掃描不讀 md)
  * @param {Function} [opt.onNote] 輸入 (筆記記錄, md) => void:給了即逐篇讀 md(全量走訪),每篇讀得到 md 者回呼一次——他段於同一次走訪
  *   取其所需;只在範圍含 RS8、未給 materialOf 且 material 非 false 時走訪(未走訪即不呼叫)
- * @param {Integer} [opt.maxIds] 輸入每態(與資訊項)列出之 id 上限(非負整數;預設全部)
+ * @param {Integer} [opt.maxIds] 輸入每態(與資訊項)列出之 id 上限(非負整數;未給＝全部)
  * @returns {Promise} 回傳 Promise,resolve 回傳 { counts:{ edges }, standards:{ [id]: { id, title, kind, v, module:'relate', object,
  *   total, pass, violation, undetermined, na, waived, violations:[{ id, detail }], undetermineds:[{ id, detail }], waiveds:[{ id, detail }],
  *   info?:{ 種類: 筆數 }, infos?:[{ id, kind, detail }](RS1、RS2、RS8) } },
  *   ai?:{ [AI 標準]: { id, title, kind, v, module:'relate', object, checked, pass, violation, undetermined, na, stale, holdsOpen, holdsWaived }|null }
  *   (範圍內有 AI 標準時才有;欄為 null＝來源集合未給或不適用,列為 null＝來源集合皆未給) }
- * @throws {Error} deps.stores.relations 或 deps.stores.notes 缺 select 方法、或缺 deps.domain(或其型別清單、空泛片語)時拋出
+ * @throws {Error} deps.stores.relations 或 deps.stores.notes 缺 select 方法、或缺 deps.domain(或其型別清單、空泛片語)時拋出;opt 給了而非一般物件、
+ *   含不認得之鍵、或任一鍵給了而無效時亦拋(皆於讀任何集合之前)
  * @example
  * need test in nodejs.
  *
@@ -97,15 +102,15 @@ export async function auditRelateStandards(deps, opt = {}) {
         throw new Error('auditRelateStandards 需要 deps.stores.relations 與 deps.stores.notes（具 select 方法）')
     }
     const domain = auditDomainOf(deps.domain)
-    if (!isobj(opt)) {
-        opt = {}
-    }
-
-    const only = isarr(opt.only) && opt.only.length ? new Set(opt.only) : null
-    const useMaterial = opt.material !== false
-    const materialOf = isfun(opt.materialOf) ? opt.materialOf : null
-    const onNote = isfun(opt.onNote) ? opt.onNote : null
-    const maxIds = Number.isInteger(opt.maxIds) && opt.maxIds >= 0 ? opt.maxIds : Infinity
+    // 決定掃描範圍之鍵:給了而無效即拋,先於讀任何集合
+    const rd = strictReader('auditRelateStandards', opt, 'opt', AUDIT_OPT_KEYS)
+    const wantOnly = strListOf(rd, 'only')
+    const useMaterial = boolOf(rd, 'material', true)
+    const materialOf = funOf(rd, 'materialOf')
+    const onNote = funOf(rd, 'onNote')
+    const maxIds = countOf(rd, 'maxIds', Infinity, 0)
+    if (wantOnly && !wantOnly.length) return { counts: { edges: 0 }, standards: {} }
+    const only = wantOnly ? new Set(wantOnly) : null
 
     // 待判登錄(一次讀;集合可缺):使用者豁免映射回四態(該標準之登錄、或存量經覆核待判之豁免——檔頭【回報】)、AI 標準之待判數
     const allHolds = isfun(stores.holds?.select) ? await stores.holds.select() : null
@@ -165,30 +170,33 @@ export async function auditRelateStandards(deps, opt = {}) {
  *   ②useMaterial 為 false → 一律不可得 ③otherwise 讀 md(onNote 給了即先全量走訪、每篇讀得到 md 者回呼一次),材料之文字由 textOf 算出
  *
  * @param {Object} o 輸入 { notes:Array(筆記記錄), noteById:Map(id → 記錄), useMaterial:Boolean, materialOf:Function|null((記錄) => 字串｜null),
- *   onNote:Function|null((記錄, md) => void), textOf:Function((記錄, md) => 材料字串) }
+ *   onNote:Function|null((記錄, md) => void), textOf:Function((記錄, md) => 材料字串) }(useMaterial 未給為 true;materialOf、onNote 未給或 null 為無)
  * @returns {Function} 回傳 (筆記 id) => 材料字串｜null(不可得:筆記不在、md 讀不到、materialOf 回非字串)
- * @throws {Error} noteById 非 Map 或 textOf 非函數(未給 materialOf 且 useMaterial 時)時拋出
+ * @throws {Error} o 給了而非物件、含不認得之鍵、noteById 非 Map、textOf 非函數(未給 materialOf 且 useMaterial 時)、或 useMaterial、materialOf、onNote 給了而種類不符時拋出
  * @example
  * let readerOf = createMaterialReader({ notes: [], noteById: new Map([['a', { id: 'a' }]]), useMaterial: true, materialOf: (n) => `材料:${n.id}`, onNote: null, textOf: () => '' })
  * console.log(readerOf('a'), readerOf('b'))
  * // => 材料:a null
  */
 export function createMaterialReader(o) {
+    const rd = strictReader('createMaterialReader', o, 'o', ['notes', 'noteById', 'useMaterial', 'materialOf', 'onNote', 'textOf'])
     if (!(o?.noteById instanceof Map)) throw new Error('createMaterialReader 需要 noteById（Map：筆記 id → 記錄）')
+    const useMaterial = boolOf(rd, 'useMaterial', true)
+    const materialOf = funOf(rd, 'materialOf')
+    const onNote = funOf(rd, 'onNote')
     const cache = new Map()
     const toMat = (v) => (typeof v === 'string' ? v : null)
-    if (isfun(o.materialOf)) {
+    if (materialOf) {
         return (id) => {
             if (!cache.has(id)) {
                 const n = o.noteById.get(id)
-                cache.set(id, n ? toMat(o.materialOf(n)) : null)
+                cache.set(id, n ? toMat(materialOf(n)) : null)
             }
             return cache.get(id)
         }
     }
-    if (o.useMaterial === false) return () => null
+    if (!useMaterial) return () => null
     if (!isfun(o.textOf)) throw new Error('createMaterialReader 需要 textOf（(筆記記錄, md) => 材料字串）')
-    const onNote = isfun(o.onNote) ? o.onNote : null
     const readOf = (n) => {
         const md = readMd(n?.file)
         if (!md) return null

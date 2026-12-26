@@ -7,10 +7,9 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { recLog, memStore, genClockTZ, withCheck, removeRoots } from './tools/captureForTest.mjs'
-import { bagCtx } from './tools/summarizeForTest.mjs'
+import { bagCtx, writeMd } from './tools/summarizeForTest.mjs'
 import { tmpRoot } from './tools/relateTestKit.mjs'
 import { resolveRelateSettings } from '../src/core/relateSettings.mjs'
-import { writeMd } from '../src/core/summarizePackage.mjs'
 import { createRelateDomain } from '../src/domain/relateDomain.mjs'
 import { stageRelate } from '../src/stages/relateStage.mjs'
 import { inRelatePool } from '../src/stores/relatedNotes.mjs'
@@ -76,6 +75,8 @@ function env(o = {}) {
     const run = (extra = {}) => stageRelate({ callAI, ...extra }).run(ctx)
     return { ctx, notes, log, calls, state, run, callAI }
 }
+
+const ROUNDS_MSG = 'invalid opt.rounds: must be a non-negative integer'
 
 /** 池中(未關聯)之筆記 id */
 const poolIds = async (e) => (await e.notes.select()).filter((n) => inRelatePool(n)).map((n) => n.id)
@@ -181,10 +182,10 @@ describe('unit-relate-forward-reserve', function() {
         assert.deepEqual([cut.calls.length, dc.stopped, dc.pending], [1, true, 2])
     })
 
-    it('R6c opt.rounds 打錯(非正整數)時不被「延後」吞掉:照舊交批次執行器檢核而拋錯(有保留且時間不足時亦然)', async () => {
-        await assert.rejects(() => env({ pool: 2, left: 10 * MIN, reserve: 15 * MIN }).run({ rounds: 1.5 }), /rounds/)
-        await assert.rejects(() => env({ pool: 2, left: 10 * MIN, reserve: 15 * MIN }).run({ rounds: '2.5' }), /rounds/)
-        await assert.rejects(() => env({ pool: 2 }).run({ rounds: 1.5 }), /rounds/, '無保留亦拋(同加保留前)')
+    it('R6c opt.rounds 打錯(非整數)時不被「延後」吞掉:子階段建構時即拋(有保留且時間不足時亦然)', async () => {
+        await assert.rejects(async () => env({ pool: 2, left: 10 * MIN, reserve: 15 * MIN }).run({ rounds: 1.5 }), { message: ROUNDS_MSG })
+        await assert.rejects(async () => env({ pool: 2, left: 10 * MIN, reserve: 15 * MIN }).run({ rounds: '2.5' }), { message: ROUNDS_MSG })
+        await assert.rejects(async () => env({ pool: 2 }).run({ rounds: 1.5 }), { message: ROUNDS_MSG }, '無保留亦拋(同加保留前)')
     })
 
     // ─── 開工門檻取正向席位首家逾時 ───
@@ -235,12 +236,12 @@ describe('unit-relate-forward-reserve', function() {
         assert.equal(!!(await d.run()).detail.forwardDeferred, false, '皆不給 → 不保留')
     })
 
-    it('R11 reserveMs 不合法時之處置與既有段一致:非負毫秒數或 (ctx) => 毫秒數,否則於該段開工時拋錯(正向段字樣)', async () => {
-        await assert.rejects(() => env({ pool: 2 }).run({ reserveMs: 'abc' }), /invalid 關聯正向段之 reserveMs: must be a non-negative number \(milliseconds\)/)
-        await assert.rejects(() => env({ pool: 2 }).run({ reserveMs: -1 }), /invalid 關聯正向段之 reserveMs: must be a non-negative number \(milliseconds\)/)
+    it('R11 reserveMs 不合法時之處置與既有段一致:非負毫秒數或 (ctx) => 毫秒數,否則拋錯(正向段字樣)——給值者於子階段建構時,函數之回傳值於該段開工時', async () => {
+        await assert.rejects(async () => env({ pool: 2 }).run({ reserveMs: 'abc' }), /invalid 關聯正向段之 reserveMs: must be a non-negative number \(milliseconds\)/)
+        await assert.rejects(async () => env({ pool: 2 }).run({ reserveMs: -1 }), /invalid 關聯正向段之 reserveMs: must be a non-negative number \(milliseconds\)/)
         await assert.rejects(() => env({ pool: 2 }).run({ reserveMs: () => -5 }), /invalid 關聯正向段之 reserveMs function result: must be a non-negative number \(milliseconds\)/)
         const e = env({ pool: 2 })
-        await assert.rejects(() => e.run({ reserveMs: 'abc' }))
+        await assert.rejects(async () => e.run({ reserveMs: 'abc' }))
         assert.deepEqual([e.calls.length, (await poolIds(e)).length], [0, 2], '拋錯前未呼叫 AI、未動池')
     })
 

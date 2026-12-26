@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import { readMd, writeMd, mdText, sectionOf } from '../src/core/summarizePackage.mjs'
+import { readMd, mdText, sectionOf } from '../src/core/summarizePackage.mjs'
 import { readJsonlRows } from '../src/core/capturePackage.mjs'
 import { genClockTZ, recLog, removeRoots } from './tools/captureForTest.mjs'
 import { tmpRoot } from './tools/relateTestKit.mjs'
@@ -14,7 +14,7 @@ import { createRelateDomain } from '../src/domain/relateDomain.mjs'
 import { makeEdge, typeRankOf } from '../src/stores/edgeStore.mjs'
 import { renderRelationSections, projectNote, projectText, sectionsHashOf, RELATE_SECTION_TITLES } from '../src/stores/noteProjection.mjs'
 // 摘要套件之非內容章表(跨套件之契約)經測試專用之橋接取得
-import { NON_CONTENT_SECTIONS } from './tools/summarizeForTest.mjs'
+import { NON_CONTENT_SECTIONS, writeMd } from './tools/summarizeForTest.mjs'
 import { loadLedgerJson, createDirtyLedger, createReverseLedger, createRelateState, createTombstones, indexDirtyOf, appendAudit, readAuditRows, openRelateLedgers, ledgerCorruptTextOf, LEDGER_FILES } from '../src/stores/relateLedgers.mjs'
 
 let TMP = ''
@@ -370,13 +370,13 @@ describe('unit-relate-projection', function() {
     })
 
     // ── 型別檢查:每條檢查一個無效輸入案例＋一個有效輸入行為不變之案例 ──
-    it('projectNote:note 非物件或無 file 字串 → {ok:false};edges 非陣列、titleOf 非函數、cfg 非物件皆回退為預設,不拋錯', () => {
+    it('projectNote:note 非物件或無 file 字串 → {ok:false};edges 非陣列、titleOf 非函數、cfg 未給皆用預設,不拋錯', () => {
         assert.deepEqual(projectNote({}, [], () => '', {}), { ok: false, changed: false })
         assert.deepEqual(projectNote(null, [], () => '', {}), { ok: false, changed: false })
         assert.deepEqual(projectNote({ file: 123 }, [], () => '', {}), { ok: false, changed: false }, 'file 非字串視為無 file')
         const file = `${TMP}/note-proj-invalid.md`
         writeMd(file, { title: 'T' }, '# T\n\n內文')
-        const r = projectNote({ id: 't-1', file }, 'not-array', 'not-fun', 'not-object')
+        const r = projectNote({ id: 't-1', file }, 'not-array', 'not-fun', null)
         assert.deepEqual([r.ok, r.changed], [true, false], 'edges 非陣列視為 []:無邊、原檔無投影 → 不寫')
         assert.doesNotMatch(readMd(file).body, /## 關聯/)
     })

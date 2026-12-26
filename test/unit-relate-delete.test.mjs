@@ -12,7 +12,7 @@ import { memStore, genClockTZ, recLog, silentLog, withCheck, removeRoots } from 
 import { tmpRoot } from './tools/relateTestKit.mjs'
 import { resolveRelateSettings } from '../src/core/relateSettings.mjs'
 import { sha1, putHold, waiveHold, holdKey, readJsonlRows } from '../src/core/capturePackage.mjs'
-import { readMd, writeMd } from '../src/core/summarizePackage.mjs'
+import { readMd } from '../src/core/summarizePackage.mjs'
 import { createRelateDomain } from '../src/domain/relateDomain.mjs'
 import { stageRelate } from '../src/stages/relateStage.mjs'
 import { makeEdge, edgeId, sameEdge } from '../src/stores/edgeStore.mjs'
@@ -23,7 +23,7 @@ import { archiveFilesOf, deletionHalfStatesOf } from '../src/stores/deletions.mj
 import { RS4 } from '../src/stores/conflictCheckPolicy.mjs'
 import { deleteNote, deletionStatusOf, undoDeleteNote, restoreNote, pruneDangling, projectAll, restoreEdge } from '../src/ops/noteOps.mjs'
 // 摘要套件之件(還原閘、同步雜湊、詞彙解析)與子階段之 ctx(bagCtx)一律經單一匯入點取得(GEN-12)
-import { createNoteRestoreGate, syncFieldsOf, syncHashOf, resolveSummarizeVocab, bagCtx } from './tools/summarizeForTest.mjs'
+import { createNoteRestoreGate, syncFieldsOf, syncHashOf, resolveSummarizeVocab, bagCtx, writeMd } from './tools/summarizeForTest.mjs'
 
 let TMP = ''
 const clock = genClockTZ('Asia/Taipei')

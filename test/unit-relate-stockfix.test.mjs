@@ -26,7 +26,8 @@ import WOrm from 'w-orm-lmdb/src/WOrmLmdb.mjs'
 import W from 'w-data-pipeline/src/WDataPipeline.mjs'
 import { memStore, genClockTZ, STOCK_LEDGER_FILE, sourceFilesOf, removeRoots } from './tools/captureForTest.mjs'
 import { PKG_ROOT, tmpRoot } from './tools/relateTestKit.mjs'
-import { readMd, writeMd } from '../src/core/summarizePackage.mjs'
+import { readMd } from '../src/core/summarizePackage.mjs'
+import { writeMd } from './tools/summarizeForTest.mjs'
 import { holdKey, readJsonlRows } from '../src/core/capturePackage.mjs'
 import { checkKey, needsCheck, recordCheck } from '../src/core/stores/checks.mjs'
 import { createRelateDomain } from '../src/domain/relateDomain.mjs'
@@ -146,7 +147,7 @@ describe('unit-relate-stockfix', function() {
             assert.deepEqual(await e.holds.select(), [], '不登錄待判')
         })
 
-        it('預演之範圍與上限:stds 只處置所列(其他 id 略過、空陣列＝全部);ids 只處置所列之邊;limit 為每標準至多幾件;stds 皆不可處置 → 不掃', async () => {
+        it('預演之範圍與上限:stds 只處置所列(其他 id 略過);ids 只處置所列之邊;limit 為每標準至多幾件;stds 皆不可處置 → 不掃', async () => {
             const e = env()
             const only = await planEdgeStockFix(e.deps, { stds: ['RS8', 'SS3', 'RS1'] })
             assert.deepEqual([only.stds, only.items.map((x) => x.id)], [['RS8'], [e.g.eC.id]])
@@ -206,21 +207,22 @@ describe('unit-relate-stockfix', function() {
     // ══════════════════════════ 處置帳、連鎖斷言、回退之順序與裁示(承接 :275)══════════════════════════
     describe('處置帳、連鎖斷言、回退之順序與裁示', function() {
 
-        it('帳列形狀:邊列 { at, object, id, stds, changes, before:{ edge }, after:{ edge } }、覆核列 { at, object, id, stds, before:{ hold:登錄前之記錄｜null }, hold }、回退列 { at, rollbackOf, object, id }', async () => {
+        it('帳列形狀:邊列 { at, object, id, stds, changes, before:{ edge }, after:{ edge } }、覆核列 { at, object, id, stds, before:{ hold:登錄前之記錄｜null }, hold }、回退列 { at, rollbackOf, rollbackOfSeq, object, id };各列帶 seq', async () => {
             const e = env()
             const r = await applyEdgeStockFix(e.deps, await planEdgeStockFix(e.deps, { stds: ['RS3', 'RS2'] }), { at: AT })
             const edge = r.rows.find((x) => x.object === 'edge')
-            assert.deepEqual(Object.keys(edge), ['at', 'object', 'id', 'stds', 'changes', 'before', 'after'])
+            assert.deepEqual(Object.keys(edge), ['at', 'seq', 'object', 'id', 'stds', 'changes', 'before', 'after'])
             assert.deepEqual([Object.keys(edge.before), Object.keys(edge.after)], [['edge'], ['edge']])
             assert.deepEqual(edge.before.edge, e.g.eA, '處置前之邊全值')
             assert.deepEqual(edge.after.edge, await e.relations.get(e.g.eA.id), '處置後之邊全值(回退防護之比對基準)')
             const review = r.rows.find((x) => x.object === 'edge-review')
-            assert.deepEqual(Object.keys(review), ['at', 'object', 'id', 'stds', 'before', 'hold'])
+            assert.deepEqual(Object.keys(review), ['at', 'seq', 'object', 'id', 'stds', 'before', 'hold'])
+            assert.deepEqual(r.rows.map((x) => x.seq), r.rows.map((x, i) => i), '同一時刻之列依序編號')
             assert.deepEqual([review.before, review.hold], [{ hold: null }, holdKey(RS6.objectEdge, e.g.eB.id, RS6.std)])
             await rollbackEdgeStockFix(e.deps, r.rows, { at: AT2 })
             const back = readJsonlRows(e.ledger).filter((x) => x.rollbackOf)
-            assert.deepEqual(back.map((x) => Object.keys(x)), back.map(() => ['at', 'rollbackOf', 'object', 'id']))
-            assert.deepEqual(back.map((x) => [x.at, x.rollbackOf, x.object]), [...r.rows].reverse().map((x) => [AT2, AT, x.object]), '依逆序附寫回退列')
+            assert.deepEqual(back.map((x) => Object.keys(x)), back.map(() => ['at', 'rollbackOf', 'rollbackOfSeq', 'object', 'id']))
+            assert.deepEqual(back.map((x) => [x.at, x.rollbackOf, x.rollbackOfSeq, x.object]), [...r.rows].reverse().map((x) => [AT2, AT, x.seq, x.object]), '依逆序附寫回退列')
         })
 
         it('處置帳之位置:opt.ledgerFile 優先(預設位置不建);未給為 dirs.state 下之 stock-fix.jsonl;兩者皆無 → 套用與回退皆拋(預演不需帳);讀帳之檔不存在回空陣列', async () => {
@@ -362,7 +364,7 @@ describe('unit-relate-stockfix', function() {
             const back = readJsonlRows(e.ledger).filter((x) => x.rollbackOf)
             assert.deepEqual(back.map((x) => x.id), [...r.rows].reverse().map((x) => x.id), '只附寫本模組之回退列,依交付序')
             assert.deepEqual(await e.relations.get(e.g.eA.id), e.g.eA)
-            assert.deepEqual((await rollbackEdgeStockFix(e.deps, [fake('note', 'n9', ['SS3'])], { at: AT2 })), { at: AT2, restored: 0, accepted: 0, conflicts: [], errors: [], affected: [] })
+            assert.deepEqual((await rollbackEdgeStockFix(e.deps, [fake('note', 'n9', ['SS3'])], { at: AT2 })), { at: AT2, restored: 0, accepted: 0, conflicts: [], errors: [], skipped: [], affected: [] })
         })
     })
 
@@ -467,7 +469,7 @@ describe('unit-relate-stockfix', function() {
                 ['edge', 'RS3', 'user', 'open', RELATE_HOLD_NEXT.stockHistoryScript, relateHoldDeadlineOf(AT), `存量 RS3：沿革理由之字形確定性修正做不到（${d3}）`, { from: 'n1', to: 'n6', type: T }])
             assert.equal(await e.holds.get(holdKey(RS6.objectEdge, eH.id, RS6.std)), null, '現行理由無須改寫 → 不交兩席')
             const row = r.rows.find((x) => x.object === 'hold')
-            assert.deepEqual(row, { at: AT, object: 'hold', id: key, stds: ['RS3'], before: { hold: null }, hold: key })
+            assert.deepEqual(row, { at: AT, seq: 1, object: 'hold', id: key, stds: ['RS3'], before: { hold: null }, hold: key })
             assert.deepEqual(await verifyEdgeStockChain(e.deps, r.rows), { checked: 2, problems: [] })
             assert.deepEqual(readEdgeStockLedger(e.ledger).map((x) => x.id), [e.g.eA.id, key], '讀帳認此待判列')
             // 已有未結者不重登
@@ -538,7 +540,7 @@ describe('unit-relate-stockfix', function() {
             const h = await e.holds.get(key)
             assert.deepEqual([h.status, h.resolvedAt, h.how], ['resolved', AT2, '存量處置重掃已無此違反'])
             const row = r.rows[0]
-            assert.deepEqual([Object.keys(row), row.id, row.stds, row.hold, row.before.hold.status, row.before.hold.since], [['at', 'object', 'id', 'stds', 'before', 'hold'], key, ['RS3'], key, 'open', AT])
+            assert.deepEqual([Object.keys(row), row.id, row.stds, row.hold, row.before.hold.status, row.before.hold.since], [['at', 'seq', 'object', 'id', 'stds', 'before', 'hold'], key, ['RS3'], key, 'open', AT])
             assert.deepEqual(readEdgeStockLedger(e.ledger, { at: AT2 }).map((x) => `${x.object}:${x.id}`), [`hold-resolved:${key}`], '讀帳認結案列')
             const again = await applyEdgeStockFix(e.deps, plan, { at: '2026-10-08T06:00:00+08:00' })
             assert.deepEqual([again.resolved, again.rows, again.counts], [[], [], {}], '非未結者不動、不記')
@@ -661,7 +663,7 @@ describe('unit-relate-stockfix', function() {
             assert.deepEqual(r3.counts, { RS3: 1 }, 'RS3 照修')
         })
 
-        it('設定之檢核:缺集合(或其方法)、缺 domain 即拋(套用於寫入前);opt 非物件 → 預設;計畫非物件 → 不處置;連鎖斷言與回退缺邊集合即拋', async () => {
+        it('設定之檢核:缺集合(或其方法)、缺 domain 即拋(套用於寫入前);計畫非物件 → 不處置;連鎖斷言與回退缺邊集合即拋', async () => {
             const e = env()
             await assert.rejects(() => planEdgeStockFix({ stores: { relations: e.relations }, domain: DOMAIN }), /需要 deps\.stores\.relations（具 select／get 方法）與 deps\.stores\.notes/)
             await assert.rejects(() => planEdgeStockFix({ stores: e.deps.stores }), /planEdgeStockFix 需要 deps\.domain/)
@@ -670,7 +672,6 @@ describe('unit-relate-stockfix', function() {
             await assert.rejects(() => applyEdgeStockFix({ stores: { relations: { get: async () => null } }, domain: DOMAIN }, {}), /需要 deps\.stores\.relations（具 get／patch／replace 方法）/)
             await assert.rejects(() => verifyEdgeStockChain(undefined, []), /需要 deps\.stores\.relations/)
             await assert.rejects(() => rollbackEdgeStockFix({}, []), /需要 deps\.stores\.relations/)
-            assert.equal((await planEdgeStockFix(e.deps, 'x')).items.length, 4)
             const r = await applyEdgeStockFix(e.deps, null, { at: AT })
             assert.deepEqual([r.rows, r.held, r.errors, r.affected], [[], [], [], []])
         })
@@ -757,7 +758,7 @@ describe('unit-relate-stockfix', function() {
             assert.ok(md1.body.includes('## 關聯') && md1.body.includes('[[n2]]') && (md1.front.related || []).includes('n2'), md1.body)
             assert.equal((await e.notes.get('n1')).relatedCount, 1)
             const f = env()
-            assert.deepEqual(await projectAffected(f.deps, ['gone', '', null]), { ids: [], projected: null })
+            assert.deepEqual(await projectAffected(f.deps, ['gone']), { ids: [], projected: null })
             assert.equal(fs.existsSync(f.deps.dirs.state), false, '不開帳、不寫')
         })
 

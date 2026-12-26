@@ -11,6 +11,7 @@
 
 import isarr from 'wsemi/src/isarr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
+import { strictReader, countOf, funOf } from '../core/summarizePackage.mjs'
 import { isRelated } from './relatedNotes.mjs'
 
 /**
@@ -36,9 +37,10 @@ const MIN_SHARED_SCORE = candidateScoreOf(1, false)
  * @param {Array} notes 輸入全體筆記記錄(取 id、category、concepts、relatedAt、createdAt、knowledgeChangedAt)
  * @param {Object} o 輸入選項
  * @param {Function} o.keysOf 輸入 (note) => Set(正規化概念鍵;與正向同一函數)
- * @param {Integer} o.K 輸入候選數(relate.candidatesPerNote)
- * @param {Function} o.excludeOf 輸入 (id) => Set(該篇候選池之排除集合:衝突鄰居)
+ * @param {Integer} [o.K=1] 輸入候選數(relate.candidatesPerNote;正整數)
+ * @param {Function} [o.excludeOf] 輸入 (id) => Set(該篇候選池之排除集合:衝突鄰居);未給＝不排除
  * @returns {Object} 回傳 { scoresFor(id):Map(他篇 id → 分數,只含共享鍵者), kthOf(id):Number, pairsFor(n, ctx):Array<{o,n,score}> }
+ * @throws {Error} o 給了而非物件、含不認得之鍵、o.K 給了而非正整數、o.excludeOf 給了而非函數時拋出(K 給錯而以 1 計者,資格之門檻全變)
  * @example
  * const notes = [
  *     { id: 'old', category: 'c', concepts: ['x', 'y'], relatedAt: '2026-10-01', createdAt: '2026-10-01' },
@@ -53,6 +55,9 @@ const MIN_SHARED_SCORE = candidateScoreOf(1, false)
  * // => [ { o: 'old', n: 'n', score: 21 } ]
  */
 export function createReverseIndex(notes, o) {
+    const rd = strictReader('createReverseIndex', o, 'o', ['keysOf', 'K', 'excludeOf'])
+    const K = countOf(rd, 'K', 1)
+    const excludeOf = funOf(rd, 'excludeOf') ?? (() => new Set())
     const list = isarr(notes) ? notes : []
     const byId = new Map(list.map((x) => [x.id, x]))
     const keys = new Map(list.map((x) => [x.id, o.keysOf(x)]))
@@ -63,8 +68,6 @@ export function createReverseIndex(notes, o) {
             inv.get(k).push(id)
         }
     }
-    const K = Math.max(1, Number(o.K) || 1)
-    const excludeOf = isfun(o.excludeOf) ? o.excludeOf : () => new Set()
     const kthCache = new Map()
 
     /**

@@ -8,7 +8,7 @@
 //   opt.reeval           關聯子階段內之重評鏈 { tap?, chain? }(錨點 relate.reeval.{verdict, agree, apply, markReviewed};轉為 stageRelate 之
 //                        reevalTap／reevalChain)
 //   opt.name/onError…    階段契約欄位
-//   其餘平鋪鍵           只給 relate 子階段(與 opt.relate 合併,opt.relate 優先)
+//   其餘平鋪鍵           只給 relate 子階段(與 opt.relate 合併,opt.relate 優先);可用者即 relate 子階段之鍵,不認得者拋
 //
 // 【依賴一律走 ctx.deps】stores/clock/dirs/settings/data/vocab/ai/domains 由總組裝每輪開啟交入;套件子階段與自寫子階段同一條注入通道。
 // 【子階段失敗預設隔離】單一子階段倒了記於 detail、續跑後續子階段;子階段宣告 onError:'abort' 才中止整個物件。物件本身預設
@@ -18,10 +18,15 @@
 // 【平鋪 tap 與子階段 tap 合併而非覆蓋】呼叫端可能同時給平鋪之 tap 與 opt.relate.tap(兩方各自組 opt 時);二擇一會使其一靜默失效,
 //   故以 mergeTaps 合併(同錨點 before／after 串接,雙方皆 replace 即拋錯)。重評鏈之 tap 同一規則:平鋪之 reevalTap、opt.relate.reevalTap、
 //   opt.reeval.tap 三者合併;整條置換(chain)只能給一處。
+// 【給了 opt.stages 者】內建子階段與其 opt 不起作用,仍照建照驗:給錯之 opt 一樣於建立物件時拋。
+// 【巢狀節於併入之前驗】opt.relate、opt.reeval、opt.project、opt.relationIndex 同一判準(NESTED_OPT_KEYS):須為一般物件、只收該子階段之鍵。
+//   併入平鋪之後才驗者,物件層之鍵(如 stages)已被剔除、帶原型之物件已被攤平,給錯者即靜默失效。
 // 【錨點於建構期驗】有動作鏈之鍵(RELATE_TAP_STAGE_KEYS)之 tap 對不上錨點者,建立物件時即拋——不等到該段開工才發現插件掛不上。
 
 import isobj from 'wsemi/src/isobj.mjs'
-import { mergeTaps, subOpt, stageFields, runSubStages, summaryOf, objectReport } from './core/capturePackage.mjs'
+import { mergeTaps, subOpt, stageFields, runSubStages, summaryOf, objectReport, checkStageConfig } from './core/capturePackage.mjs'
+import { strictReader } from './core/summarizePackage.mjs'
+import { RELATE_STAGE_OPT_KEYS, PROJECT_STAGE_OPT_KEYS, INDEX_STAGE_OPT_KEYS } from './core/relateOptions.mjs'
 import { RELATE_REPORT_KEYS } from './logContract.mjs'
 import { stageRelate } from './stages/relateStage.mjs'
 import { stageRelateProject } from './stages/projectStage.mjs'
@@ -43,29 +48,30 @@ export const RELATE_STAGE_KEYS = RELATE_REPORT_KEYS.subStages
  */
 export const RELATE_TAP_STAGE_KEYS = Object.freeze([RELATE_STAGE_KEYS[0], 'reeval', ...RELATE_STAGE_KEYS.slice(1)])
 
+/** 物件層自用之鍵(其餘平鋪鍵屬 relate 子階段) */
+const OBJECT_KEYS = Object.freeze(['stages', 'relate', 'reeval', 'project', 'relationIndex'])
+
 /** opt.reeval 之可用鍵:tap(掛載規格)、chain(整條置換之重評鏈) */
 const REEVAL_OPT_KEYS = Object.freeze(['tap', 'chain'])
+
+/** 巢狀節 → 其可用鍵(檔頭【巢狀節於併入之前驗】) */
+const NESTED_OPT_KEYS = Object.freeze({ relate: RELATE_STAGE_OPT_KEYS, reeval: REEVAL_OPT_KEYS, project: PROJECT_STAGE_OPT_KEYS, relationIndex: INDEX_STAGE_OPT_KEYS })
 
 /**
  * relate 子階段之 opt:平鋪 opts 與 opt.relate 合併(抓取套件之 subOpt),再併入重評鏈之 opts——重評鏈之 tap 以 mergeTaps 合併三處
  *   (平鋪之 reevalTap、opt.relate.reevalTap、opt.reeval.tap),整條置換只能給一處(檔頭【平鋪 tap 與子階段 tap 合併而非覆蓋】)
  *
  * @param {Object} opt 輸入物件層之 opt(已正規化為物件)
- * @returns {Object} 回傳 stageRelate 之 opt
- * @throws {Error} opt.reeval 給了而非物件、含不認得之鍵、整條重評鏈給了兩處、或同錨點雙方皆給 replace 時拋出
+ * @returns {Object} 回傳 stageRelate 之 opt(不含物件層自用之鍵)
+ * @throws {Error} 整條重評鏈給了兩處、或同錨點雙方皆給 replace 時拋出(各節之形狀與鍵已由 createRelateObject 驗過)
  */
 function relateOptOf(opt) {
     const out = subOpt(opt, opt.relate, 'relate.relate')
-    const rv = opt.reeval
-    if (rv !== undefined && rv !== null) {
-        if (!isobj(rv)) throw new Error(`createRelateObject 之 opt.reeval 須為物件 { ${REEVAL_OPT_KEYS.join(', ')} }`)
-        const unknown = Object.keys(rv).filter((k) => !REEVAL_OPT_KEYS.includes(k))
-        if (unknown.length) throw new Error(`createRelateObject 之 opt.reeval 含不認得之鍵：${unknown.join('、')}（可用：${REEVAL_OPT_KEYS.join('、')}）`)
-    }
-    const tap = mergeTaps(mergeTaps(opt.reevalTap, opt.relate?.reevalTap, 'relate.reeval'), isobj(rv) ? rv.tap : undefined, 'relate.reeval')
+    for (const k of OBJECT_KEYS) delete out[k]
+    const tap = mergeTaps(mergeTaps(opt.reevalTap, opt.relate?.reevalTap, 'relate.reeval'), opt.reeval?.tap, 'relate.reeval')
     if (tap) out.reevalTap = tap
     else delete out.reevalTap
-    const chains = [opt.reevalChain, opt.relate?.reevalChain, isobj(rv) ? rv.chain : undefined].filter((c) => c !== undefined && c !== null)
+    const chains = [opt.reevalChain, opt.relate?.reevalChain, opt.reeval?.chain].filter((c) => c !== undefined && c !== null)
     if (chains.length > 1) throw new Error('createRelateObject 之重評鏈整條置換(reevalChain、opt.relate.reevalChain、opt.reeval.chain)只能給一處')
     if (chains.length) out.reevalChain = chains[0]
     else delete out.reevalChain
@@ -100,12 +106,13 @@ export function relateSummaryOf(reports) {
 
     const r = reports.relate?.detail
     const p = reports.project?.detail
+    const unprojected = (p?.failed || 0) + (p?.frontMissing || 0) + (p?.mdChanged || 0) + (p?.writeFailed || 0)
     if (!r) return ''
     return `處理 ${r.targets}、關聯 ${r.edges} 條、衝突 ${r.conflicts} 組（AI ${reports.relate.stats.aiCalls} 次）` +
         (r.reTargets > 0 ? `｜重判 ${r.reTargets} 篇` : '') +
         (r.reverseTargets > 0 ? `｜反向 ${r.reverseTargets} 篇 ${r.reverseEdges || 0} 條` : '') +
         (r.retired > 0 ? `｜刪除 ${r.retired} 條` : '') +
-        (p?.failed > 0 ? `｜投影失敗 ${p.failed}` : '') +
+        (unprojected > 0 ? `｜投影失敗 ${unprojected}` : '') +
         // 重評:有經 AI 之頁才附(零邊即評完者不計)
         (r.reevalPages > 0 ? `｜重評 ${r.reevalTargets} 篇（改型 ${r.reevalChanged || 0}、撤銷 ${r.reevalRetired || 0}、候選 ${r.reevalCandidates || 0}）` : '') +
         // 檢定標準之納入閘:逐條修正後納入／未達標準而不納入;型別改名之機械改寫
@@ -123,8 +130,9 @@ export function relateSummaryOf(reports) {
  * 關聯物件:relate(邊庫:正向、反向、輪巡、內容變更與刪除之反應、重評、既有邊覆核、衝突核對)→ project(待投影之筆記依邊庫重算 md 兩章)
  * → relationIndex(邊有變化、本輪有重標或總覽待重建時重建總覽)。
  *
- * @param {Object} [opt={}] 輸入設定物件，非物件時視為{}；relate 子階段之 opts 亦可直接平鋪於 opt(見檔頭)
- * @param {Array} [opt.stages] 輸入整組重排之子階段陣列，給了即取代 relate／project／relationIndex 三個內建子階段
+ * @param {Object} [opt={}] 輸入設定物件，未給(undefined、null)視為{}；relate 子階段之 opts 亦可直接平鋪於 opt(見檔頭)
+ * @param {Array} [opt.stages] 輸入整組重排之子階段陣列(非空;各項為 { name, run(ctx) }、名稱不重複)，給了即取代 relate／project／relationIndex 三個內建子階段
+ *   (此時其餘子階段之 opt 不起作用,仍照驗)
  * @param {Object} [opt.relate] 輸入透傳給 stageRelate 之 opt(與平鋪 opts 合併，opt.relate 優先；tap 則與平鋪之 tap 合併)
  * @param {Object} [opt.reeval] 輸入重評鏈 { tap?:掛載規格(錨點 verdict／agree／apply／markReviewed), chain?:整條置換之鏈 }(轉為 stageRelate 之
  *   reevalTap／reevalChain;tap 與平鋪或 opt.relate 之 reevalTap 合併)
@@ -133,7 +141,7 @@ export function relateSummaryOf(reports) {
  * @param {String} [opt.name='關聯'] 輸入階段名稱
  * @param {String} [opt.onError='continue'] 輸入階段失敗處置，'continue'／'abort'
  * @returns {Object} 回傳階段物件 { name, onError, when?, timeoutMs?, always?, run(ctx) }
- * @throws {Error} 平鋪 tap 與 opt.relate.tap 同錨點皆給 replace、子階段或重評鏈之 tap 對不上錨點、opt.reeval 形狀不合、或整條重評鏈給了兩處時拋出
+ * @throws {Error} opt、opt.relate、opt.reeval、opt.project、opt.relationIndex 給了而非一般物件或含不認得之鍵(訊息指出該節並列其可用鍵;物件層之鍵不得放入該節)、opt.stages 不合形狀、各子階段之 opt 給了而無效、平鋪 tap 與 opt.relate.tap 同錨點皆給 replace、子階段或重評鏈之 tap 對不上錨點、或整條重評鏈給了兩處時拋出
  * @example
  * need test in nodejs.
  *
@@ -144,15 +152,19 @@ export function relateSummaryOf(reports) {
 export function createRelateObject(opt = {}) {
 
     //check
-    if (!isobj(opt)) {
-        opt = {}
-    }
+    //   各節給了而非物件、或鍵名打錯者即拋:視為未給則該子階段照預設跑
+    strictReader('createRelateObject', opt, 'opt', [...OBJECT_KEYS, ...RELATE_STAGE_OPT_KEYS])
+    opt = opt ?? {}
+    for (const [k, keys] of Object.entries(NESTED_OPT_KEYS)) strictReader('createRelateObject', opt[k], `opt.${k}`, keys)
+    //   子階段之整組覆寫同總組裝之判準:false、空字串若視為未給,三個內建子階段照跑
+    checkStageConfig(opt.stages, undefined, RELATE_STAGE_KEYS)
 
-    const stages = opt.stages || [
+    const builtin = [
         stageRelate(relateOptOf(opt)),
-        stageRelateProject(opt.project || {}),
-        stageRelationIndex(opt.relationIndex || {}),
+        stageRelateProject(opt.project),
+        stageRelationIndex(opt.relationIndex),
     ]
+    const stages = opt.stages ?? builtin
     return {
         ...stageFields(opt, { name: RELATE_REPORT_KEYS.stage }),
         run: async (ctx) => {

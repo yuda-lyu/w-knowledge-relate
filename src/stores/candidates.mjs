@@ -10,10 +10,9 @@
 
 import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
-import isfun from 'wsemi/src/isfun.mjs'
-import isp0int from 'wsemi/src/isp0int.mjs'
-import cint from 'wsemi/src/cint.mjs'
-import { noteConceptsOf, slugSuffixOf } from '../core/capturePackage.mjs'
+import iseint from 'wsemi/src/iseint.mjs'
+import { noteConceptsOf, slugSuffixOf, cmp } from '../core/capturePackage.mjs'
+import { strictReader, funOf } from '../core/summarizePackage.mjs'
 import { candidateScoreOf } from './reverseCandidates.mjs'
 
 /**
@@ -29,6 +28,9 @@ export function conceptKeysOf(note) {
     return new Set(noteConceptsOf(note).map((x) => x.key))
 }
 
+/** pickCandidates 之 opt 之可用鍵 */
+const PICK_OPT_KEYS = Object.freeze(['exclude', 'keysOf'])
+
 /**
  * 依共享概念挑候選（不花 AI 額度的機械篩選），不足補同類別／最近筆記
  *
@@ -37,11 +39,12 @@ export function conceptKeysOf(note) {
  *
  * @param {Object} target 輸入目標筆記，需含 concepts、category、id；非物件回 []
  * @param {Array} allNotes 輸入全體筆記陣列；非陣列回 []
- * @param {Integer} limit 輸入回傳上限；非非負整數則不限(回傳全部候選)
- * @param {Object} [opt={}] 輸入選項
+ * @param {Integer} [limit] 輸入回傳上限(非負整數;0＝不取)；未給(undefined、null)則不限(回傳全部候選)——不限者不給，不以 Infinity 表示
+ * @param {Object} [opt={}] 輸入選項(只收下列各鍵)
  * @param {Set} [opt.exclude] 輸入排除之筆記 id 集合(關聯段傳衝突鄰居——已是衝突者無可升級)
  * @param {Function} [opt.keysOf] 輸入取概念鍵集合之函數(呼叫端可快取;預設 conceptKeysOf)
  * @returns {Array} 回傳依分數降冪排序之候選筆記陣列(最多 limit 筆)
+ * @throws {Error} limit 給了而非非負整數(Infinity 亦是)、opt 給了而非物件或含不認得之鍵、opt.exclude 給了而非 Set、opt.keysOf 給了而非函數時拋出(給錯者若當成未給,取到之候選不是呼叫端所指定)
  * @example
  * const target = { id: 't', category: '天文', concepts: ['恆星演化', '紅移'] }
  * const notes = [
@@ -60,18 +63,19 @@ export function conceptKeysOf(note) {
 export function pickCandidates(target, allNotes, limit, opt = {}) {
 
     //check
+    const unlimited = limit === undefined || limit === null
+    if (!unlimited && !iseint(limit, { use: 'count', min: 0 })) {
+        throw new Error('invalid limit: must be a non-negative integer')
+    }
+    const rd = strictReader('pickCandidates', opt, 'opt', PICK_OPT_KEYS)
+    const exclude = rd.strict('exclude', null, (v) => v instanceof Set, 'a Set')
+    const keysOf = funOf(rd, 'keysOf') ?? conceptKeysOf
     if (!isobj(target)) {
         return []
     }
     if (!isarr(allNotes)) {
         return []
     }
-    if (!isp0int(limit)) {
-        limit = allNotes.length
-    }
-    limit = cint(limit)
-    const exclude = opt?.exclude instanceof Set ? opt.exclude : null
-    const keysOf = isfun(opt?.keysOf) ? opt.keysOf : conceptKeysOf
 
     // 比對鍵走 normalizeConcept（含注入的字形折疊）：僅 toLowerCase 會讓
     // 「注意力機制」與「注意力机制」互不命中，繁簡分裂的筆記彼此永遠選不到對方當候選
@@ -81,8 +85,8 @@ export function pickCandidates(target, allNotes, limit, opt = {}) {
         for (const k of keysOf(n)) if (concepts.has(k)) hit++
         return { n, score: candidateScoreOf(hit, n.category === target.category) }
     })
-    scored.sort((a, b) => b.score - a.score || String(b.n.createdAt).localeCompare(String(a.n.createdAt)))
-    return scored.slice(0, limit).map((s) => s.n)
+    scored.sort((a, b) => b.score - a.score || cmp(String(b.n.createdAt), String(a.n.createdAt)))
+    return (unlimited ? scored : scored.slice(0, Number(limit))).map((s) => s.n)
 }
 
 /**

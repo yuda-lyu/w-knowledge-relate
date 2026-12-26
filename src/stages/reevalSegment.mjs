@@ -40,11 +40,12 @@
 
 import isarr from 'wsemi/src/isarr.mjs'
 import { oneline } from '../core/capturePackage.mjs'
-import { readMd, summaryTextOf } from '../core/summarizePackage.mjs'
+import { readMd, summaryTextOf, strictReader } from '../core/summarizePackage.mjs'
 import { runAiBatchStage } from '../core/summarizePackage.mjs'
 import { defineMw, applyTaps, makeMsg, count, runChainOverMsgs, cmp } from '../core/capturePackage.mjs'
 import { reserveOf, reserveMsOf, reservedAiCallOf, captureCallMsOf } from '../core/capturePackage.mjs'
-import { RELATE_DEFAULT, relateFeatureProblems, relateSeatOf } from '../core/relateSettings.mjs'
+import { relateFeatureProblems, relateSeatOf } from '../core/relateSettings.mjs'
+import { RELATE_STAGE_OPT_KEYS, relateRangeOf } from '../core/relateOptions.mjs'
 import { needThird, PANEL_WHY, PANEL_WHY_LABELS } from '../core/summarizePackage.mjs'
 import { listHolds, putHold, resolveHold, holdKey, retryRequestedOf } from '../core/capturePackage.mjs'
 import { makeEdge } from '../stores/edgeStore.mjs'
@@ -424,9 +425,9 @@ export const mwReevalMarkReviewed = () => defineMw({
  * 重評鏈(錨點 relate.reeval.{verdict, agree, apply, markReviewed}):opt.reevalChain 給了即整條置換,否則以 opt.reevalTap 掛載於預設鏈。
  *   關聯子階段於建構期呼叫(插件之錨點對不上即拋,不等重評段開工)
  *
- * @param {Object} [opt={}] 輸入 stageRelate 之 opt(取 reevalChain、reevalTap)
+ * @param {Object} [opt={}] 輸入 stageRelate 之 opt(取 reevalChain、reevalTap;可用鍵同 stageRelate)
  * @returns {Array} 回傳重評鏈
- * @throws {Error} reevalTap 對不上錨點或掛載規格不合時拋出(抓取套件之 applyTaps)
+ * @throws {Error} opt 給了而非一般物件、含不認得之鍵、reevalChain 給了而非陣列、reevalTap 對不上錨點或掛載規格不合時拋出(抓取套件之 applyTaps;給了 reevalChain 者 reevalTap 不起作用,仍照驗)
  * @example
  * console.log(reevalChainOf().map((m) => m.name))
  * let own = [{ __kind: 'mw', name: 'mine' }]
@@ -442,7 +443,9 @@ export const mwReevalMarkReviewed = () => defineMw({
  * // => MwContractError
  */
 export function reevalChainOf(opt = {}) {
-    return opt?.reevalChain || applyTaps([mwReevalVerdict(), mwReevalAgree(), mwReevalApply(), mwReevalMarkReviewed()], opt?.reevalTap, { chainName: 'relate.reeval' })
+    const rd = strictReader('reevalChainOf', opt, 'opt', RELATE_STAGE_OPT_KEYS)
+    const builtin = applyTaps([mwReevalVerdict(), mwReevalAgree(), mwReevalApply(), mwReevalMarkReviewed()], opt?.reevalTap, { chainName: 'relate.reeval' })
+    return rd.strict('reevalChain', null, isarr, 'an array') ?? builtin
 }
 
 /**
@@ -450,6 +453,7 @@ export function reevalChainOf(opt = {}) {
  *
  * @param {Object} o 輸入 { ctx, rt, domain, settings, ai, allNotes, log, opt, chain?(重評鏈;未給依 opt 組) }
  * @returns {Promise<Object|null>} 回傳 { det, aiCalls, aiAttempts, fail, failedBatches, missed, chainFailed } 或 null(停用)
+ * @throws {Error} opt 或設定之開關、配額、頁大小、次數上限給了而無效、或 opt 含不認得之鍵時拋出(停用時亦驗);已啟用而席位、保留時間給了而無效、或缺集合、席位或 domain 成員時拋出——皆先於任何讀寫
  * @example
  * let dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rel-'))
  * let V = '2026-11-01T00:00:00+08:00'
@@ -485,11 +489,18 @@ export function reevalChainOf(opt = {}) {
  * // => null
  */
 export async function runReevalSegment(o) {
-    const { ctx, rt, domain, settings, ai, allNotes, log, opt = {} } = o
-    const cfg = settings.relate.reeval
-    const D = RELATE_DEFAULT.reeval
-    const perRun = opt.reevalPerRun ?? cfg.perRun ?? D.perRun
-    if (!(perRun > 0)) return null
+    const { ctx, rt, domain, settings, ai, allNotes, log } = o
+    const opt = o.opt ?? {}
+    // 配額、守門、頁數、次數上限、套用閘門與併發之生效值:給了而無效即拋,先於任何讀寫(core/relateOptions;停用時亦驗)
+    const { reevalPerRun: perRun, reevalGuard: guard, reevalMaxTries: maxTries, reevalPageSize: pageSize, reevalPagesPerRun: pagesPerRun, reevalApply: apply, parallel } =
+        relateRangeOf('runReevalSegment', ['reevalPerRun', 'reevalGuard', 'reevalMaxTries', 'reevalPageSize', 'reevalPagesPerRun', 'reevalApply', 'parallel'], opt, settings)
+    if (perRun === 0) return null
+    // 席位與保留時間:於任何讀寫之前驗完(給錯者不得等到待判與進度已改寫才拋)。席位沿用之唯一規則為 core/relateSettings 之 relateSeatOf
+    //   (first 未設即 relate.ai、second 未設即 first)
+    const seatA = relateSeatOf(settings, 'reeval.first')
+    const seatB = relateSeatOf(settings, 'reeval.second')
+    const seatC = relateSeatOf(settings, 'reeval.third')
+    const keepMs = reserveMsOf(opt.reserveMs ?? ctx.deps.reserveMs, '關聯重評段之 reserveMs')(ctx)
     // domain 成員(與判定小組之席位):功能表之單一判定(與執行期件之啟動期檢核同一字樣;本段之開關可由選項覆寫)
     const featureProblems = relateFeatureProblems(settings, domain, { enabled: ['reeval'] })
     if (featureProblems.length) throw new Error(featureProblems.join('；'))
@@ -536,14 +547,12 @@ export async function runReevalSegment(o) {
     const pending = allNotes.filter(needsEdgeReview)
     det.reevalPending = pending.length
     if (!pending.length) return { det, aiCalls: 0, aiAttempts: 0, fail: 0 }
-    const guard = cfg.guard ?? D.guard
     if (pending.length > guard) {
         det.reevalBlocked = pending.length
         log.warn(`關聯重評守門：待重評 ${pending.length} 篇逾 ${guard} 篇（批次改寫？），本輪不開工——${RELATE_API_HINT.reevalBaseline}`)
         return { det, aiCalls: 0, aiAttempts: 0, fail: 0 }
     }
     const notesPatch = notesPatch0
-    const maxTries = cfg.maxTries ?? D.maxTries
     const order = pending.sort((a, b) => (a.reevalTries || 0) - (b.reevalTries || 0) || cmp(String(a.knowledgeChangedAt), String(b.knowledgeChangedAt)) || cmp(a.id, b.id))
     const selected = []
     const summaries = new Map() // 目標之一句話重點全文(讀自 md;記錄之 summary 有字數上限)
@@ -572,7 +581,6 @@ export async function runReevalSegment(o) {
     det.reevalMdMissing = mdMissing.length
     if (mdMissing.length) log.info(`關聯重評：${mdMissing.length} 篇之 md 讀不到（或無一句話重點），本輪不評（例 ${mdMissing.slice(0, 3).join('、')}）`)
     const coSelected = new Set(selected.map((n) => n.id))
-    const pageSize = cfg.pageSize ?? D.pageSize
     const items = []
     const deferredOf = new Map() // 筆記 id → 委派之邊 id(交 id 小者之頁裁;待承辦頁判定後於收尾補記)
     for (const n of selected) {
@@ -590,17 +598,13 @@ export async function runReevalSegment(o) {
         }
         for (const page of pagesOf(r.edges, pageSize, rt.conflictType)) items.push({ note: n, page, deferred: r.deferred })
     }
-    const queue = items.slice(0, cfg.pagesPerRun ?? D.pagesPerRun)
+    const queue = items.slice(0, pagesPerRun)
     if (!queue.length && !deferredOf.size) return { det, aiCalls: 0, aiAttempts: 0, fail: 0 }
 
-    // 席位沿用之唯一規則(core/relateSettings 之 relateSeatOf):first 未設即 relate.ai、second 未設即 first
-    const seatA = relateSeatOf(settings, 'reeval.first')
-    const seatB = relateSeatOf(settings, 'reeval.second')
-    const seatC = relateSeatOf(settings, 'reeval.third')
     // 開工門檻含第三席(與衝突核對、既有邊覆核同一規則);第三席之逐次進門門檻＝該席首家之逾時(stages/relateAiCall 檔頭【逐次進門門檻】)
     const firstMs = captureCallMsOf(settings, [seatA, seatB, seatC])
     const thirdMs = captureCallMsOf(settings, seatC)
-    const sub = reserveOf(ctx, reserveMsOf(opt.reserveMs ?? ctx.deps.reserveMs, '關聯重評段之 reserveMs')(ctx))
+    const sub = reserveOf(ctx, keepMs)
     if (!sub.canStart(firstMs)) {
         det.reevalDeferred = true
         log.info(`關聯重評：扣保留時間後剩餘時間不足一次呼叫（${Math.round(firstMs / 1000)}s），本輪延後（待重評 ${pending.length} 篇）`)
@@ -614,7 +618,7 @@ export async function runReevalSegment(o) {
     let thirdCalls = 0
     let thirdStopped = false
     const seg = {
-        nowIso: () => ctx.deps.clock.iso8(), files: rt.ledgers.files, stateDir: ctx.deps.dirs.state, apply: cfg.apply ?? D.apply, coSelected, summaryOf: (id) => summaries.get(id) || '', heldEdges,
+        nowIso: () => ctx.deps.clock.iso8(), files: rt.ledgers.files, stateDir: ctx.deps.dirs.state, apply, coSelected, summaryOf: (id) => summaries.get(id) || '', heldEdges,
         // 本輪已判定之邊(委派方據以記已審;檔頭【進度】)
         reviewedEdges: new Set(),
         // 第三席(relate.reeval.ai.third;有設才叫):只送前兩票未成立而可成立之邊;回 { byEdge, provider }｜{ stopped:true }｜null——
@@ -623,7 +627,9 @@ export async function runReevalSegment(o) {
         third: seatC
             ? async (note, sub) => {
                 if (thirdStopped) return { stopped: true }
-                const p = domain.buildReevalPrompt([reevalPromptItemOf(note, summaries.get(note.id), sub.map((y) => ({ note: rt.byId.get(y.nb), edge: y.edge })))])
+                const p = await domain.buildReevalPrompt([reevalPromptItemOf(note, summaries.get(note.id), sub.map((y) => ({ note: rt.byId.get(y.nb), edge: y.edge })))])
+                // 等待期間並行之頁可能已遇第三席中止:中止後不再叫
+                if (thirdStopped) return { stopped: true }
                 thirdCalls++
                 const rc = await call(seatC, p, 'third')
                 if (rc?.skipped) {
@@ -651,7 +657,7 @@ export async function runReevalSegment(o) {
     const r = !queue.length ? { applied: {}, aborted: false, stopped: false, aiCalls: 0, aiAttempts: 0, failedBatches: 0, missed: 0, chainFailed: 0 } : await runAiBatchStage({
         log,
         batchSize: 1,
-        parallel: opt.parallel ?? settings.ai.parallel,
+        parallel,
         rounds: queue.length,
         shouldStop: () => sub.shouldStop(firstMs),
         pickPool: async (limit) => queue.splice(0, limit),
@@ -661,8 +667,9 @@ export async function runReevalSegment(o) {
                 summaries.get(x.note.id),
                 (shuffle ? shuffleStable(x.page, `${x.note.id}|${x.note.knowledgeChangedAt}`, (y) => y.nb) : x.page).map((y) => ({ note: rt.byId.get(y.nb), edge: y.edge })),
             ))
-            const p1 = domain.buildReevalPrompt(forPrompt(false))
-            second.set(p1, domain.buildReevalPrompt(forPrompt(true)))
+            // 組提示詞之成員可回 Promise(domain 之契約):兩席之提示詞皆等待,漏等待者送出 [object Promise]
+            const p1 = await domain.buildReevalPrompt(forPrompt(false))
+            second.set(p1, await domain.buildReevalPrompt(forPrompt(true)))
             perBatch.set(batch, batch.map((x) => makeSlugResolver(x.page.map((y) => rt.byId.get(y.nb)))))
             return p1
         },

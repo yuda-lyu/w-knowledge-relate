@@ -6,6 +6,8 @@
 //   末參數 ctx { kbLabel, domain, vocab, defaultPrompt },defaultPrompt 為內建提示詞函數,可包裝之;函數形式見 RELATE_PROMPT_SIGS)
 //   ③整組 domain(組裝者之 cfg.domains)。輸出之驗證(納入閘、裁決驗證)與 AI 所見之區塊(seenTextOf;RS8 之新進材料)不隨提示詞覆寫改變——
 //   覆寫者須依輸出契約要求模型輸出,否則其輸出會被驗證擋下;改寫區塊文字者,數字紮根仍以內建區塊判。
+// 【同步與非同步】組提示詞之四成員(buildPrompt、buildReevalPrompt、buildConflictCheckPrompt、buildEdgeReviewPrompt)於整組注入之 domain 可回傳 Promise,
+//   各段一律等待;其餘成員(resolveType、seenTextOf 及型別定義)與 opt.prompts 之覆寫函數為同步契約(後者回傳非空字串之外者即拋)。
 // 候選挑選與 slug 容錯在 stores/candidates.mjs、納入閘與逐項鏈在 stages/relateChain.mjs、邊之合併落庫在 stores/edgeStore.mjs;兩端 md 之投影在 stores/noteProjection.mjs。
 // 【型別解析(檢定標準 RS9、RS1′)】resolveType:清單內原樣;改名表(relationTypeRenames,循對照鏈)或別名表(relationTypeAliases)對映;
 //   其餘回 ''(該條不納入——程式不替模型斷言型別,不落後備型別)。conflictTypeNames＝衝突型現名＋改名表中終點為衝突型之舊名。

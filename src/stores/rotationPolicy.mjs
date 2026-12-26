@@ -12,6 +12,7 @@
 import isarr from 'wsemi/src/isarr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import { strOf, cmp } from '../core/capturePackage.mjs'
+import { strictReader, countOf } from '../core/summarizePackage.mjs'
 import { isRelated } from './relatedNotes.mjs'
 
 /** 游標之重置值(內容變更之重判 → 輪巡自頁 1 重來;從未輪巡者無游標、失敗者以此為底只更新時刻) */
@@ -21,14 +22,16 @@ export const ROTATION_RESET = Object.freeze({ page: 1, at: '', total: 0, done: f
  * 游標之形狀只一份(筆記記錄 relateRotation { page:下一次之頁, at:上次輪巡時刻, total, done }):該頁已比對 → 前進(取盡即用盡);本次無候選 → 用盡
  *
  * @param {Object} pg 輸入 rotationPageOf 之產物(取 next、total)
- * @param {Object} o 輸入 { at:時刻, K:每頁篇數(預設 1), done:Boolean(true＝用盡;未給依 next×K ≥ total 判) }
+ * @param {Object} o 輸入 { at:時刻, K:每頁篇數(正整數,預設 1), done:Boolean(true＝用盡;未給依 next×K ≥ total 判) }
  * @returns {Object} 回傳游標
+ * @throws {Error} o 給了而非物件、含不認得之鍵、或 o.K 給了而非正整數時拋出
  * @example
  * console.log(rotationCursorOf({ next: 2, total: 9 }, { at: 'T', K: 5 }), rotationCursorOf({ next: 3, total: 9 }, { at: 'T', done: true }).done)
  * // => { page: 2, at: 'T', total: 9, done: true } true
  */
 export function rotationCursorOf(pg, o = {}) {
-    const K = Math.max(1, Number(o.K) || 1)
+    const K = countOf(strictReader('rotationCursorOf', o, 'o', ['at', 'K', 'done']), 'K', 1)
+    o = o ?? {}
     const next = Number(pg?.next) || 1
     const total = Number(pg?.total) || 0
     return { page: next, at: strOf(o.at), total, done: o.done === true || next * K >= total }
@@ -52,9 +55,11 @@ export function rotationBumpOf(cur, at) {
  * 一篇之輪巡頁
  *
  * @param {Object} note 輸入筆記記錄
- * @param {Object} o 輸入 { scoresFor:(id)=>Map(他篇 id → 分數;只含共享鍵者), byId:Map, K:Integer, page:Integer(要取之頁,預設 1),
+ * @param {Object} o 輸入 { scoresFor:(id)=>Map(他篇 id → 分數;只含共享鍵者), byId:Map, K:Integer(每頁篇數;正整數,預設 1),
+ *   page:Integer(要取之頁;取自筆記之游標,非正整數者視為頁 1),
  *   isNeighbor:(a, b)=>Boolean(既有邊) }
  * @returns {Object} 回傳 { candidates:Array(筆記記錄), page(實際取之頁), next(下一次之頁), total(共享鍵之他篇數), done:Boolean(已用盡、本次無候選) }
+ * @throws {Error} o 給了而非物件、含不認得之鍵、或 o.K 給了而非正整數時拋出
  * @example
  * const notes = ['n1', 'n2', 'n3', 'n4', 'n5'].map((id, i) => ({ id, createdAt: `T${i}` }))
  * const byId = new Map(notes.map((x) => [x.id, x]))
@@ -66,7 +71,8 @@ export function rotationBumpOf(cur, at) {
  * // => { candidates: [], page: 2, next: 2, total: 4, done: true }
  */
 export function rotationPageOf(note, o = {}) {
-    const K = Math.max(1, Number(o.K) || 1)
+    const K = countOf(strictReader('rotationPageOf', o, 'o', ['scoresFor', 'byId', 'K', 'page', 'isNeighbor']), 'K', 1)
+    o = o ?? {}
     const byId = o.byId instanceof Map ? o.byId : new Map()
     const isNeighbor = typeof o.isNeighbor === 'function' ? o.isNeighbor : () => false
     const ranked = [...(typeof o.scoresFor === 'function' ? o.scoresFor(note.id) : new Map()).entries()]

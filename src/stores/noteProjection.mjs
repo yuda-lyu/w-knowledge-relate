@@ -15,6 +15,12 @@
 //   (下游讀之格式,不帶方向)。
 // 【related_at】＝該篇各邊之 max(updatedAt||createdAt)(取自邊,不取時鐘——否則每次投影都改檔);與記錄之 relatedAt
 //   (完成正向評估之時刻)語意不同,零邊之成功評估不改 relatedAt。
+// 【寫入前之兩道查核】①屬性區塊讀不到或不完整者(摘要套件之 mdFrontProblemOf)不寫:照寫即以空值清掉原有之欄位,並在原內容前再加一段區塊。
+//   ②寫入當下重讀全文,與本次讀到者逐字相同才寫(摘要套件之 replaceNoteFile;比對、手改另存與寫入為同一段同步程式):使用者於其間存檔者不被覆寫。
+//   兩者皆不寫檔、不改記錄、留帳並列明(projectNotes 之 skipped 與 WARN),下輪補投;內容本無須改寫之篇不受影響。
+// 【寫檔失敗逐篇隔離】重讀、手改另存或寫檔失敗(筆記正被他程式開著時,Windows 之改名得 EPERM)只影響該篇:md 維持原內容、撤去方才之另存檔、不改記錄、
+//   留帳並列明(writeFailed),其後各篇照投影——拋出則一篇開著即整批停下,其後各篇每輪皆輪不到。筆記集合寫入失敗仍拋:不是單篇之事。
+// 【未寫成者一律入帳】給了待投影帳者,讀不到、未過查核、寫檔失敗之篇皆記入(原本不在帳內者亦然,如全庫投影):否則其 md 停在舊內容而沒有下一次。
 // 【換行】正文 CRLF 一律轉 LF 後處理與寫出(版控之換行轉換可使筆記以 CRLF 取出)。
 
 import fs from 'fs'
@@ -24,7 +30,8 @@ import isarr from 'wsemi/src/isarr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import fsCreateFolder from 'wsemi/src/fsCreateFolder.mjs'
-import { readMd, writeMd, mdText, sectionOf, dropSection, PROJECTION_SECTION_TITLES } from '../core/summarizePackage.mjs'
+import { mdText, sectionOf, dropSection, PROJECTION_SECTION_TITLES, mdFrontProblemOf, readNoteFile, replaceNoteFile, NOTE_FILE_CHANGED, strictReader, funOf } from '../core/summarizePackage.mjs'
+import { idsArgOf } from '../core/relateOptions.mjs'
 import { sha1, cmp, oneline } from '../core/capturePackage.mjs'
 import { edgeTimeOf, typeRankOf, buildAdjacency } from './edgeStore.mjs'
 import { LEDGER_FILES } from './relateLedgers.mjs'
@@ -157,14 +164,34 @@ export function projectText(md, noteId, edges, titleOf, cfg = {}) {
     return { front, body, text, changed: text !== mdText(md?.front, md?.body), related: r.related, conflicts: r.conflicts, projHash: sectionsHashOf(body), prevProjHash: sectionsHashOf(md?.body) }
 }
 
+/** projectNote 之 cfg 之可用鍵 */
+const PROJECT_CFG_KEYS = Object.freeze(['rank', 'conflictType', 'manualDir', 'stamp'])
+
+/** projectNotes 之 o 之可用鍵 */
+const PROJECT_NOTES_KEYS = Object.freeze(['ledger', 'notes', 'edges', 'onProgress'])
+
 /**
- * 投影一篇筆記:讀 md → 純計算 → 手改偵測(prevHash 給定且現況不符即另存)→ 內容不變不寫、否則原子寫
+ * 寫檔失敗之說明(單行;含錯誤代碼)
+ *
+ * @param {*} e 輸入所拋之錯誤
+ * @returns {String} 回傳說明
+ */
+function writeErrorOf(e) {
+    const text = oneline(e?.message ?? e, 160)
+    return isestr(e?.code) && !text.includes(e.code) ? `${e.code}：${text}` : text
+}
+
+/**
+ * 投影一篇筆記:讀 md → 純計算 → 內容不變不寫;要寫者先查屬性區塊,再比對全文 → 手改偵測(prevHash 給定且現況不符即另存)→ 原子寫
+ *   (檔頭【寫入前之兩道查核】【寫檔失敗逐篇隔離】;未過者不寫、不另存)
  *
  * @param {Object} note 輸入筆記記錄(取 id、file、projHash)
  * @param {Array} edges 輸入該篇之全部邊
  * @param {Function} titleOf 輸入 (id) => 標題
- * @param {Object} [cfg={}] 輸入 projectText 之 cfg，另 { manualDir:另存目錄, stamp:時戳 }
- * @returns {Object} 回傳 { ok(md 讀得到並處理完), changed(有寫檔), projHash, degree, manual(偵測到手改), backup(另存檔路徑) }
+ * @param {Object} [cfg={}] 輸入 projectText 之 cfg，另 { manualDir:另存目錄, stamp:時戳 }；只收此四鍵
+ * @returns {Object} 回傳 { ok(md 讀得到並處理完), changed(有寫檔), projHash, degree, manual(偵測到手改), backup(另存檔路徑) };未寫成者
+ *   { ok:false, changed:false, skip:'frontMissing'｜'mdChanged'｜'writeFailed'(重讀、另存或寫檔失敗), why:說明(writeFailed 含錯誤代碼) }(md 維持原內容)
+ * @throws {Error} cfg 給了而非一般物件、含不認得之鍵、或 manualDir 給了而非可用之路徑時拋出
  * @example
  * const { mkdtempSync, writeFileSync, readFileSync, rmSync } = await import('fs')
  * const { join } = await import('path')
@@ -183,33 +210,54 @@ export function projectText(md, noteId, edges, titleOf, cfg = {}) {
  * rmSync(dir, { recursive: true, force: true })
  */
 export function projectNote(note, edges, titleOf, cfg = {}) {
+    const manualDir = strictReader('projectNote', cfg, 'cfg', PROJECT_CFG_KEYS).strictPath('manualDir', null, { nonBlank: true })
     if (!isobj(note) || !isestr(note.file)) return { ok: false, changed: false }
-    if (!isobj(cfg)) cfg = {}
-    const md = readMd(note.file)
+    const { raw, md } = readNoteFile(note.file)
     if (!md) return { ok: false, changed: false }
-    const p = projectText(md, note.id, edges, titleOf, cfg)
+    const p = projectText(md, note.id, edges, titleOf, cfg ?? {})
     let manual = false
     let backup = ''
-    if (isestr(note.projHash) && note.projHash !== p.prevProjHash && p.projHash !== p.prevProjHash) {
-        manual = true
-        if (isestr(cfg.manualDir)) {
-            fsCreateFolder(cfg.manualDir)
-            backup = path.join(cfg.manualDir, `${note.id}-${cfg.stamp || Date.now()}.md`)
-            fs.copyFileSync(note.file, backup)
+    if (p.changed) {
+        const problem = mdFrontProblemOf(md)
+        if (problem) return { ok: false, changed: false, skip: 'frontMissing', why: problem }
+        let written = false
+        try {
+            written = replaceNoteFile(note.file, raw, p.text, () => {
+                if (!isestr(note.projHash) || note.projHash === p.prevProjHash || p.projHash === p.prevProjHash) return
+                manual = true
+                if (!manualDir) return
+                fsCreateFolder(manualDir)
+                backup = path.join(manualDir, `${note.id}-${cfg.stamp || Date.now()}.md`)
+                fs.copyFileSync(note.file, backup)
+            })
         }
+        catch (e) {
+            // 沒有覆寫即沒有須另存者:留著則檔案開著期間每輪多一份
+            try {
+                if (backup) fs.rmSync(backup, { force: true })
+            }
+            catch {
+                // 刪不掉者留著:多一份另存不失資料
+            }
+            return { ok: false, changed: false, skip: 'writeFailed', why: writeErrorOf(e) }
+        }
+        if (!written) return { ok: false, changed: false, skip: 'mdChanged', why: NOTE_FILE_CHANGED }
     }
-    if (p.changed) writeMd(note.file, p.front, p.body)
     return { ok: true, changed: p.changed, projHash: p.projHash, degree: p.related.length, manual, backup }
 }
 
 /**
  * 投影一批筆記(投影子階段與維運——刪除、還原、撤銷、存量處置之連鎖、projectAll——共用;同一處發「關聯投影手改另存」之必看字樣):逐篇 projectNote →
- *   成功者 patch 記錄 { projHash, relatedCount(＝度數) } 並出帳;記錄已不存在者出帳;md 讀不到者留帳(下輪再補)
+ *   成功者 patch 記錄 { projHash, relatedCount(＝度數) } 並出帳;記錄已不存在者出帳;未寫成者(md 讀不到、屬性區塊有問題、讀取後被改動、寫檔失敗)
+ *   入帳或留帳(檔頭【未寫成者一律入帳】;下輪再補),後三類各發一行彙總 WARN
  *
  * @param {Object} deps 輸入 { stores, dirs, clock, log, domain(取 relationTypes、conflictType、fallbackType) }
- * @param {Array} ids 輸入筆記 id 陣列
- * @param {Object} [o={}] 輸入 { ledger(待投影帳;給了即成功出帳), notes(筆記陣列;未給即 select), edges(邊陣列;未給即 select), onProgress }
- * @returns {Promise} 回傳 Promise，resolve 回傳 { projected, changed, failed, gone, manual, failedSample:Array, manualFiles:Array }
+ * @param {Array} ids 輸入筆記 id 陣列(未給或空陣列＝無:不讀集合、不寫檔;要全部者用 ops/noteOps 之 projectAll)
+ * @param {Object} [o={}] 輸入 { ledger(待投影帳;給了即成功者出帳、未寫成者入帳), notes(筆記陣列;未給即 select), edges(邊陣列;未給即 select), onProgress }；只收此四鍵
+ * @returns {Promise} 回傳 Promise，resolve 回傳 { projected, changed, failed(md 讀不到), gone, manual, failedSample:Array, manualFiles:Array,
+ *   frontMissing?(屬性區塊讀不到或不完整而未寫之篇數), mdChanged?(讀取後被改動而未寫之篇數),
+ *   writeFailed?(寫檔失敗而未寫之篇數), skipped?:[{ id, kind:'frontMissing'｜'mdChanged'｜'writeFailed', why }](此三類之全部) }(後四鍵有此類才附)
+ * @throws {Error} ids 給了而非非空字串之陣列、o 給了而非一般物件、含不認得之鍵、或任一鍵給了而種類不符時拋出(任何讀寫前);筆記集合或帳寫入失敗時亦拋(其前未寫成者與該篇已入帳)
  * @example
  * const { mkdtempSync, writeFileSync, readFileSync, rmSync } = await import('fs')
  * const { join } = await import('path')
@@ -241,9 +289,14 @@ export function projectNote(note, edges, titleOf, cfg = {}) {
 export async function projectNotes(deps, ids, o = {}) {
     const { stores, dirs, clock, domain } = deps
     const det = { projected: 0, changed: 0, failed: 0, gone: 0, manual: 0, failedSample: [], manualFiles: [] }
+    const rd = strictReader('projectNotes', o, 'o', PROJECT_NOTES_KEYS)
+    const ledger = rd.strict('ledger', null, isobj, 'an object')
+    const onProgress = funOf(rd, 'onProgress')
+    const given = Object.fromEntries(['notes', 'edges'].map((k) => [k, rd.strict(k, null, isarr, 'an array')]))
+    ids = idsArgOf(ids)
     if (!ids.length) return det
-    const notes = o.notes || await stores.notes.select()
-    const edges = o.edges || await stores.relations.select()
+    const notes = given.notes || await stores.notes.select()
+    const edges = given.edges || await stores.relations.select()
     const byId = new Map(notes.map((n) => [n.id, n]))
     const adj = buildAdjacency(edges)
     const titleOf = (id) => byId.get(id)?.title || ''
@@ -254,40 +307,58 @@ export async function projectNotes(deps, ids, o = {}) {
         stamp: clock.stamp8(),
     }
     const done = []
+    const left = [] // 未寫成者(檔頭【未寫成者一律入帳】)
     let i = 0
-    for (const id of ids) {
-        i++
-        const note = byId.get(id)
-        if (!note) {
-            det.gone++
+    try {
+        for (const id of ids) {
+            i++
+            const note = byId.get(id)
+            if (!note) {
+                det.gone++
+                done.push(id)
+                continue
+            }
+            const mine = [...(adj.get(id) || new Map()).values()]
+            const r = projectNote(note, mine, titleOf, cfg)
+            if (!r.ok) left.push(id)
+            if (r.skip) {
+                det[r.skip] = (det[r.skip] || 0) + 1
+                det.skipped = [...(det.skipped || []), { id, kind: r.skip, why: r.why }]
+                continue
+            }
+            if (!r.ok) {
+                det.failed++
+                if (det.failedSample.length < 3) det.failedSample.push(id)
+                continue
+            }
+            det.projected++
+            if (r.changed) det.changed++
+            if (r.manual) {
+                det.manual++
+                det.manualFiles.push(r.backup || id)
+            }
+            if (note.projHash !== r.projHash || note.relatedCount !== r.degree) {
+                left.push(id) // 寫入中拋出者:md 已寫而記錄未寫
+                await stores.notes.patch(id, { projHash: r.projHash, relatedCount: r.degree })
+                left.pop()
+                note.projHash = r.projHash
+                note.relatedCount = r.degree
+            }
             done.push(id)
-            continue
+            if (ledger && done.length >= 200) {
+                ledger.remove(done.splice(0))
+            }
+            if (onProgress && i % 1000 === 0) onProgress(i, ids.length)
         }
-        const mine = [...(adj.get(id) || new Map()).values()]
-        const r = projectNote(note, mine, titleOf, cfg)
-        if (!r.ok) {
-            det.failed++
-            if (det.failedSample.length < 3) det.failedSample.push(id)
-            continue
-        }
-        det.projected++
-        if (r.changed) det.changed++
-        if (r.manual) {
-            det.manual++
-            det.manualFiles.push(r.backup || id)
-        }
-        if (note.projHash !== r.projHash || note.relatedCount !== r.degree) {
-            await stores.notes.patch(id, { projHash: r.projHash, relatedCount: r.degree })
-            note.projHash = r.projHash
-            note.relatedCount = r.degree
-        }
-        done.push(id)
-        if (o.ledger && done.length >= 200) {
-            o.ledger.remove(done.splice(0))
-        }
-        if (typeof o.onProgress === 'function' && i % 1000 === 0) o.onProgress(i, ids.length)
+        if (ledger && done.length) ledger.remove(done)
     }
-    if (o.ledger && done.length) o.ledger.remove(done)
+    finally {
+        if (ledger && left.length) ledger.add(left)
+    }
+    const sampleOf = (kind, textOf) => det.skipped.filter((x) => x.kind === kind).slice(0, 3).map(textOf).join('、')
+    if (det.frontMissing) deps.log?.warn?.(`關聯投影：${det.frontMissing} 篇之 md 屬性區塊讀不到或不完整，未寫入（例 ${sampleOf('frontMissing', (x) => `${x.id}：${x.why}`)}）——修正檔首之屬性區塊後，下次投影即補`)
+    if (det.mdChanged) deps.log?.warn?.(`關聯投影：${det.mdChanged} 篇之 md 於讀取後被改動，未寫入（例 ${sampleOf('mdChanged', (x) => x.id)}），留待下次投影`)
+    if (det.writeFailed) deps.log?.warn?.(`關聯投影：${det.writeFailed} 篇之 md 寫檔失敗，維持原內容（例 ${sampleOf('writeFailed', (x) => `${x.id}：${x.why}`)}），留待下次投影`)
     for (const f of det.manualFiles) deps.log?.warn?.(`關聯投影手改另存：${f}（關聯章／衝突章與上次投影不同——兩章由邊庫產生，手加之關聯不會進邊庫；原檔已另存後覆寫）`)
     return det
 }

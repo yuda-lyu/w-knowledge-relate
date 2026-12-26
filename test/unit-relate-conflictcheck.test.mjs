@@ -6,10 +6,9 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { recLog, deepMerge, memStore, genClockTZ, withCheck, silentLog, removeRoots } from './tools/captureForTest.mjs'
-import { bagCtx } from './tools/summarizeForTest.mjs'
+import { bagCtx, writeMd } from './tools/summarizeForTest.mjs'
 import { tmpRoot } from './tools/relateTestKit.mjs'
 import { resolveRelateSettings } from '../src/core/relateSettings.mjs'
-import { writeMd } from '../src/core/summarizePackage.mjs'
 import { readConflictEvents } from '../src/stores/conflictEvents.mjs'
 import { PANEL_UNSURE } from '../src/core/summarizePackage.mjs'
 import { holdKey, readJsonlRows } from '../src/core/capturePackage.mjs'
@@ -276,7 +275,7 @@ describe('unit-relate-conflictcheck', function() {
         assert.equal(await e2.relations.get(edge.id), null)
         assert.match(e2.retiredLog()[0].detail, /改正之型別各席不一致/)
         assert.equal((await e2.holds.get(hold.id)).status, 'resolved')
-        assert.equal((await restoreEdge(e2.restoreDeps, edge.id, { at: '2026-03-01T00:00:00+08:00', dryRun: true })).restorable, true)
+        assert.equal((await restoreEdge(e2.restoreDeps, edge.id)).restorable, true)
     })
 
     it('真衝突而改寫之理由過不了納入閘(數字不見於材料)→ 維持原理由落地(是否衝突已定;改寫只是補強),計 rs4StdRejected、核對帳 reason-std-reject', async () => {
@@ -349,7 +348,7 @@ describe('unit-relate-conflictcheck', function() {
         assert.equal(await e.relations.get(edge.id), null)
         assert.deepEqual(e.retiredLog().map((r) => r.reason), ['rs4-retire'])
         assert.deepEqual(e.events().map((x) => x.kind), ['retire'])
-        const r = await restoreEdge(e.restoreDeps, edge.id, { at: '2026-03-01T00:00:00+08:00' })
+        const r = await restoreEdge(e.restoreDeps, edge.id)
         assert.equal(r.restorable, true, r.reason)
     })
 
@@ -368,7 +367,7 @@ describe('unit-relate-conflictcheck', function() {
         assert.deepEqual([h.status, h.owner, h.ctx.core], ['open', 'user', 'x'])
         assert.deepEqual([det.rs4Undetermined, det.rs4Quarantined], [1, 1])
         assert.equal((await e.checks.get(checkKey(RS4.objectEdge, edge.id))).results.RS4.status, 'undetermined')
-        assert.equal((await restoreEdge(e.restoreDeps, edge.id, { at: '2026-03-01T00:00:00+08:00', dryRun: true })).restorable, true)
+        assert.equal((await restoreEdge(e.restoreDeps, edge.id)).restorable, true)
     })
 
     it('存量(配額):觸及已提煉者先;兩席成立 → 檢核紀錄合格;下一輪內容未變 → 不再核(不呼叫);關聯段摘要句附衝突核對', async () => {

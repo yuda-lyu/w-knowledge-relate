@@ -10,6 +10,7 @@
 //   composeNamespaces,四套件同一份)。
 // 【不轉出抓取與摘要套件之件】core/capturePackage.mjs(抓取埠)與 core/summarizePackage.mjs(摘要埠)為取用兩套件之單一匯入點,
 //   不是本套件之公開模組;抓取與摘要之件(含待判之列表、逾期、要求重試、豁免等處置 API)請自其套件取用。
+// 【內部件】core/relateOptions.mjs(各子階段範圍選項之讀法與可用鍵)不列入。
 
 import { composeNamespaces } from './core/capturePackage.mjs'
 import * as createKnowledgeRelateNs from './createKnowledgeRelate.mjs'

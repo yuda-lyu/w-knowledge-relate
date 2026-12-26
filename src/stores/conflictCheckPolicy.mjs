@@ -10,7 +10,7 @@
 //   undetermined(不確定、不一致——判不了是否衝突)。
 // 【下游已處理者先】存量佇列先排觸及下游已處理筆記之邊(edgeCheckKit.stockOrderOf)。
 
-import { PANEL_UNSURE, decidePanel } from '../core/summarizePackage.mjs'
+import { PANEL_UNSURE, decidePanel, strictReader, countOf } from '../core/summarizePackage.mjs'
 import { baseVerdictOf, sameEdgeVerdict, classDecisionOf, edgeCheckScanOf, stockOrderOf } from './edgeCheckKit.mjs'
 
 /** 標準識別:ID、版本(檢核紀錄據以判重核)、待判登錄之物件種類 */
@@ -47,12 +47,16 @@ function scanConflictEdges(o = {}) {
     return edgeCheckScanOf({ ...o, keep: (e) => e.type === o.conflictType, std: RS4.std, v: RS4.v })
 }
 
+/** 存量佇列之輸入之可用鍵 */
+const QUEUE_KEYS = Object.freeze(['edges', 'conflictType', 'byId', 'checkOf', 'extracted', 'exclude', 'quota', 'typesVer', 'seenOf'])
+
 /**
  * 存量佇列:衝突邊中檢核紀錄須(重)核者;觸及下游已處理筆記者先(檔頭【下游已處理者先】)、再依邊時刻舊到新;取 quota 條
  *
  * @param {Object} o 輸入 { edges:Array, conflictType, byId:Map(筆記), checkOf:(邊 id)=>檢核紀錄|null, extracted:(筆記 id)=>Boolean(下游已處理:
- *   extractedAt 非空), exclude:Set(邊 id), quota:Integer, typesVer, seenOf?:(筆記 id)=>String(判定所讀之素材,檢核雜湊成分;未給＝空) }
+ *   extractedAt 非空), exclude?:Set(邊 id;未給＝不排除), quota?:Integer(非負;未給＝0,不排), typesVer, seenOf?:(筆記 id)=>String(判定所讀之素材,檢核雜湊成分;未給＝空) }
  * @returns {Array} 回傳 [{ edge, hash, touch }]
+ * @throws {Error} o 給了而非物件、含不認得之鍵、quota 給了而非非負整數、exclude 給了而非 Set 時拋出
  * @example
  * const byId = new Map(['a', 'b', 'c'].map((id) => [id, { id, createdAt: '2026-01-01' }]))
  * const edges = [
@@ -69,9 +73,10 @@ function scanConflictEdges(o = {}) {
  * // => [ 'e2' ] []
  */
 export function stockQueueOf(o = {}) {
-    const quota = Number.isInteger(o.quota) && o.quota > 0 ? o.quota : 0
+    const rd = strictReader('stockQueueOf', o, 'o', QUEUE_KEYS)
+    const quota = countOf(rd, 'quota', 0, 0)
+    const exclude = rd.strict('exclude', null, (v) => v instanceof Set, 'a Set') ?? new Set()
     if (!quota) return []
-    const exclude = o.exclude instanceof Set ? o.exclude : new Set()
     return scanConflictEdges(o)
         .filter((x) => x.due && !exclude.has(x.edge.id))
         .map(({ edge, hash, touch }) => ({ edge, hash, touch }))

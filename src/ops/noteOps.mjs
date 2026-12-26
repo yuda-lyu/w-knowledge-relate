@@ -53,18 +53,24 @@
 //   改寫列(三段帳)之 edge 另帶改寫前之 produced／producedHistory／producedHistoryDropped(新增欄位;改寫前無產出鏈者不帶)→ 原樣換回;列無此欄(舊帳列,或改寫前本無
 //   產出鏈)→ 由現行邊判(produced 為歷史末筆、階段＝該段、寫入時刻不晚於該列之 at 者退一筆;歷史只有一筆而無捨去者＝改寫前無產出鏈,三欄移除),判不了則不動,
 //   回傳 producedUndo 帶原因字樣。細節見 stores/edgeProvenance 檔頭【撤銷而非追加】。
+// 【選項給錯即拋】各件之 opt 只收其列出之鍵(OP_OPTS),給了而種類不符、或鍵名不認得者一律拋,先於任何讀寫:開關類之 'true'、1 若當成未給,
+//   要求預演(dryRun)者會真的刪除、要求只記帳(project:false)者會改寫 md。未給(undefined、null)才用預設。
+// 【寫回既有之筆記 md】restoreNote 之筆記標準修正寫回現存之 md 者:先查屬性區塊(摘要套件之 mdFrontProblemOf;讀不到或不完整者拒絕),寫入當下重讀全文與
+//   判定時讀到者相同才寫(replaceNoteFile),不同即拋、筆記不入庫;原本不在而寫入時已出現之 md 亦不覆寫。其餘寫 md 處(撤銷與還原之自封存放回)只在
+//   檔案不在時寫。
 // 【世代】寫入前檢核邊庫世代(未遷移之有序對庫拒寫)。呼叫端負責取執行鎖。
 
 import fs from 'fs'
 import path from 'path'
 import isestr from 'wsemi/src/isestr.mjs'
+import isstr from 'wsemi/src/isstr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import fsCreateFolder from 'wsemi/src/fsCreateFolder.mjs'
 import { writeFileAtomic } from '../core/capturePackage.mjs'
-import { readMd, writeMd } from '../core/summarizePackage.mjs'
-import { noteMaterialText } from '../core/summarizePackage.mjs'
+import { readMd, mdText, noteMaterialText, mdFrontProblemOf, readNoteFile, replaceNoteFile, NOTE_FILE_CHANGED } from '../core/summarizePackage.mjs'
+import { strictReader, settingsSection, enabledOf, boolOf, funOf } from '../core/summarizePackage.mjs'
 import { STATUS } from '../core/capturePackage.mjs'
 import { resolveHold, waiveHold, holdKey, listHolds, msOfTimeTZParam } from '../core/capturePackage.mjs'
 import { checkKey, needsCheck, recordCheck } from '../core/stores/checks.mjs'
@@ -98,6 +104,42 @@ const REVISION_LEDGERS = Object.freeze([
 ])
 /** 逆操作之帳列 outcome(三段帳同一字) */
 const REVERTED_OUTCOME = 'reverted'
+
+/** 開關 */
+const BOOL = (rd, k) => boolOf(rd, k, undefined)
+
+/** 文字(空白由各件判為未給) */
+const TEXT = (rd, k) => rd.strict(k, undefined, isstr, 'a string')
+
+/** 回呼 */
+const FUN = (rd, k) => funOf(rd, k) ?? undefined
+
+/** 各維運件之 opt:可用鍵 → 讀法(檔頭【選項給錯即拋】) */
+const OP_OPTS = Object.freeze({
+    deleteNote: { reason: TEXT, dryRun: BOOL, project: BOOL },
+    undoDeleteNote: { project: BOOL },
+    restoreNote: { dryRun: BOOL, project: BOOL, conflictCheck: BOOL, withHolds: BOOL },
+    pruneDangling: { apply: BOOL, project: BOOL },
+    projectAll: { all: BOOL, onProgress: FUN },
+    reevalBaseline: { apply: BOOL, by: TEXT, ruling: TEXT },
+    reevalRequeue: { apply: BOOL },
+    restoreEdge: { apply: BOOL, reason: TEXT, conflictCheck: BOOL, project: BOOL },
+    revertEdgeRevision: { apply: BOOL, conflictCheck: BOOL, project: BOOL },
+})
+
+/**
+ * 維運件之 opt 之讀取(檔頭【選項給錯即拋】;各件之第一步)
+ *
+ * @param {String} op 輸入 op 名(OP_OPTS 之鍵)
+ * @param {*} opt 輸入選項
+ * @returns {Object} 回傳只含可用鍵之新物件(未給者為 undefined)
+ * @throws {Error} opt 給了而非一般物件、含不認得之鍵、或任一鍵給了而種類不符時拋出
+ */
+function opOptOf(op, opt) {
+    const spec = OP_OPTS[op]
+    const rd = strictReader(op, opt, 'opt', Object.keys(spec))
+    return Object.fromEntries(Object.entries(spec).map(([k, read]) => [k, read(rd, k)]))
+}
 
 /**
  * 維運件(輪次外;不呼叫 AI)寫邊時之產出者:邊之產出鏈(stores/edgeProvenance)——stamp null、seat 與 provider 同時 null、寫入時刻取 deps.clock.iso8(無則現在)
@@ -154,13 +196,15 @@ function domainOf(deps, op) {
  *   relate.standards.conflictCheck 者依其 enabled;皆無回 undefined(登錄)
  *
  * @param {Object} deps 輸入維運 deps(可含 settings)
- * @param {Object} opt 輸入 op 之 opt
+ * @param {Object} opt 輸入 op 之 opt(opOptOf 之產物)
+ * @param {String} op 輸入 op 名
  * @returns {Boolean|undefined} 回傳是否開啟衝突核對(undefined＝未知,照登錄)
+ * @throws {Error} 設定之該節或其上層給了而非一般物件、或 enabled 給了而非布林時拋出
  */
-function conflictCheckOf(deps, opt) {
-    if (typeof opt.conflictCheck === 'boolean') return opt.conflictCheck
-    const cc = deps?.settings?.relate?.standards?.conflictCheck
-    return isobj(cc) ? cc.enabled === true : undefined
+function conflictCheckOf(deps, opt, op) {
+    if (opt.conflictCheck !== undefined) return opt.conflictCheck
+    const at = 'relate.standards.conflictCheck'
+    return settingsSection(op, deps?.settings, at) ? enabledOf(op, deps.settings, at) : undefined
 }
 
 /**
@@ -413,7 +457,7 @@ function settleArchive(files, tag, stamp) {
  *        dryRun:Boolean, project:Boolean(預設 true:當場投影鄰居) }
  * @returns {Promise} 回傳 Promise，resolve 回傳 { slug, dryRun, resumed(本次之前已有墓碑:續作), reason, edges(本次撤出之邊數), neighbors:Array(仍在之鄰居;
  *   續作時含前次已撤之邊之對方), cores:Array(以之為出處之下游產物), mdLeft:Boolean(md 與封存副本不同而未刪), projected? }
- * @throws {Error} 非預演而缺 deps.domain、筆記不存在且無墓碑、前次還原或撤銷未歸檔封存、未給理由、世代不符、刪除回驗失敗時拋出(缺 domain 於任何寫入前拋)
+ * @throws {Error} opt 給了而無效(檔頭【選項給錯即拋】)、非預演而缺 deps.domain、筆記不存在且無墓碑、前次還原或撤銷未歸檔封存、未給理由、世代不符、刪除回驗失敗時拋出(缺 domain 於任何寫入前拋)
  * @example
  * let state = fs.mkdtempSync(path.join(os.tmpdir(), 'rel-'))
  * let mem = (rows) => {
@@ -444,6 +488,7 @@ function settleArchive(files, tag, stamp) {
  * // => false 內容與 b 重複 1 [ 'b' ] null 0
  */
 export async function deleteNote(deps, slug, opt = {}) {
+    opt = opOptOf('deleteNote', opt)
     if (!isestr(slug)) throw new Error('deleteNote 需要筆記 id')
     const dry = opt.dryRun === true
     const domain = dry ? null : domainOf(deps, 'deleteNote')
@@ -516,7 +561,7 @@ export async function deleteNote(deps, slug, opt = {}) {
  * @param {String} slug 輸入筆記 id
  * @param {Object} [o={}] 輸入 { edges:Array(邊庫之邊;多篇連查時一次讀入共用,未給即讀) }
  * @returns {Promise} 回傳 Promise，resolve 回傳 { record:Boolean, tombstone:Boolean, archive:Boolean, edges:Integer(仍連到該篇之邊數), md:Boolean(md 仍在), complete:Boolean }
- * @throws {Error} 封存壞或形狀不符時拋出
+ * @throws {Error} o 給了而非一般物件、含不認得之鍵、o.edges 給了而非陣列、或封存壞或形狀不符時拋出
  * @example
  * let state = fs.mkdtempSync(path.join(os.tmpdir(), 'rel-'))
  * let mem = (rows) => {
@@ -548,10 +593,11 @@ export async function deleteNote(deps, slug, opt = {}) {
  * // => true false true true 0 false
  */
 export async function deletionStatusOf(deps, slug, o = {}) {
+    const given = strictReader('deletionStatusOf', o, 'o', ['edges']).strict('edges', null, isarr, 'an array')
     const arc = readArchive(archiveFilesOf(deps.dirs.state, slug).json)
     const record = !!(await deps.stores.notes.get(slug))
     const tombstone = openDeletions(deps.dirs.state).has(slug)
-    const edges = (isarr(o.edges) ? o.edges : await deps.stores.relations.select()).filter((e) => e.from === slug || e.to === slug).length
+    const edges = (given || await deps.stores.relations.select()).filter((e) => e.from === slug || e.to === slug).length
     const file = arc?.record?.file
     const md = isestr(file) && fs.existsSync(file)
     return { record, tombstone, archive: !!arc, edges, md, complete: !record && tombstone && !!arc && edges === 0 && !md }
@@ -566,7 +612,7 @@ export async function deletionStatusOf(deps, slug, o = {}) {
  * @returns {Promise} 回傳 Promise，resolve 回傳 { slug, undone:Boolean(false＝未被刪除,無可撤銷), resumed(記錄已在:續作或半刪之逆),
  *   edgesRestored(放回或補完稽核之邊數), edgesKept:[{ id, other, why }](現值已在而不同、或刪除後另被他途撤出——不覆寫), edgesSkipped:[{ id, other }](對方已不在),
  *   mdConflict:Boolean(md 已在而與封存副本不同——不覆寫), reversePairs(放回之反向待處理對數), neighbors:Array(仍在之鄰居), projected? }
- * @throws {Error} 缺 deps.domain、找不到封存(且非「只記了墓碑」之半刪)、封存壞或不屬該篇、世代不符、放回後回驗不符時拋出(前三者於任何寫入前)
+ * @throws {Error} opt 給了而無效、缺 deps.domain、找不到封存(且非「只記了墓碑」之半刪)、封存壞或不屬該篇、世代不符、放回後回驗不符時拋出(前四者於任何寫入前)
  * @example
  * let state = fs.mkdtempSync(path.join(os.tmpdir(), 'rel-'))
  * let mem = (rows) => {
@@ -599,6 +645,7 @@ export async function deletionStatusOf(deps, slug, o = {}) {
  * // => false
  */
 export async function undoDeleteNote(deps, slug, opt = {}) {
+    opt = opOptOf('undoDeleteNote', opt)
     if (!isestr(slug)) throw new Error('undoDeleteNote 需要筆記 id')
     const domain = domainOf(deps, 'undoDeleteNote')
     const { stores, dirs, clock } = deps
@@ -676,8 +723,9 @@ export async function undoDeleteNote(deps, slug, opt = {}) {
  *   edgesSkipped:[{ id, other }](對方已不在), edgesRejected:[{ id, other, reasons }](未過納入閘), edgesKept:[{ id, other, why }](現值已在而不同、或刪除後另被他途撤出),
  *   rs4Queued:Integer(帶回之衝突邊登錄 RS4 待判之條數;預演為將登錄), reversePairs:Integer(放回之反向待處理對數;預演為將放回), std:{ fixed:Array, held:Array, contentChanged:Boolean(內容章有變),
  *   titleChanged:Boolean(標題有變) }|null, neighbors:Array(仍在之鄰居), projected? }
- * @throws {Error} 缺 deps.domain、找不到封存(且非「只記了墓碑」之半刪)、封存壞、世代不符、筆記仍未達標準(未明示 withHolds;預演不拋,記 refused)、
- *   封存之 md 讀不到而須以筆記標準判定時拋出(皆於任何寫入前);非預演而 deps.clock.iso8() 不帶時差(invalid deps.clock.iso8(): …;衝突邊之
+ * @throws {Error} opt 或 deps.settings 之衝突核對開關給了而無效、缺 deps.domain、找不到封存(且非「只記了墓碑」之半刪)、封存壞、世代不符、筆記仍未達標準
+ *   (未明示 withHolds;預演不拋,記 refused)、md 須修正而其屬性區塊讀不到或不完整(預演同上)、封存之 md 讀不到而須以筆記標準判定時拋出(皆於任何寫入前);
+ *   現存之 md 於判定後被改動、或原本不在而寫入時已出現者亦拋(md 不動、筆記不入庫;重新執行即依現況判定);非預演而 deps.clock.iso8() 不帶時差(invalid deps.clock.iso8(): …;衝突邊之
  *   待判期限起點)亦於任何寫入前拋;還原閘之時鐘不帶時差而須登錄筆記待判者於寫 md 與記錄之前拋(RangeError;摘要套件)
  * @example
  * let state = fs.mkdtempSync(path.join(os.tmpdir(), 'rel-'))
@@ -710,8 +758,10 @@ export async function undoDeleteNote(deps, slug, opt = {}) {
  * // => false 1 [] [ 'b' ] 1 甲
  */
 export async function restoreNote(deps, slug, opt = {}) {
+    opt = opOptOf('restoreNote', opt)
     if (!isestr(slug)) throw new Error('restoreNote 需要筆記 id')
     const domain = domainOf(deps, 'restoreNote')
+    const conflictCheck = conflictCheckOf(deps, opt, 'restoreNote')
     const dry = opt.dryRun === true
     const { stores, dirs, clock } = deps
     if (!dry) assertOpClock(deps)
@@ -733,19 +783,23 @@ export async function restoreNote(deps, slug, opt = {}) {
         throw new Error(`找不到封存：${files.json}`)
     }
     if (arc.record.id !== slug) throw new Error(`封存之記錄不是 ${slug}：${files.json}`)
-    const conflictCheck = conflictCheckOf(deps, opt)
     const noteOf = noteReader(stores)
     // 筆記過筆記標準(記錄不在時;續作時記錄已放回者不再判):先判、不合格即拋(未寫任何東西)
     const mdFile = isestr(arc.record.file) ? arc.record.file : ''
     let rec = rec0 || arc.record
     let std = null
     let mdNext = null
+    // 現存之 md 之全文(判定所讀者;寫回時比對之基準);null＝不在
+    let mdBase = null
     if (!rec0) {
-        const srcMd = mdFile && fs.existsSync(mdFile) ? mdFile : (fs.existsSync(files.md) ? files.md : '')
+        const src = mdFile && fs.existsSync(mdFile) ? readNoteFile(mdFile) : null
+        const srcMd = src ? mdFile : (fs.existsSync(files.md) ? files.md : '')
+        mdBase = src ? src.raw : null
+        const mdRead = src ? src.md : (srcMd ? readMd(srcMd) : null)
         const gate = deps.noteGate || null
         if (!gate) deps.log?.warn?.(`還原筆記 ${slug}：未注入筆記標準閘（deps.noteGate），筆記本身未經筆記標準`)
         else {
-            const md0 = srcMd ? readMd(srcMd) : null
+            const md0 = mdRead
             if (!md0) throw new Error(`還原筆記 ${slug}：封存之 md 讀不到，無法以筆記標準判定`)
             std = await gate.check({ record: rec, md: md0 })
             if (std.violations.length && opt.withHolds !== true) {
@@ -753,9 +807,16 @@ export async function restoreNote(deps, slug, opt = {}) {
                 if (!dry) throw new Error(msg)
                 out.refused = msg
             }
+            // 修正後之 md 將寫回:屬性區塊不可信者照寫即清掉原有欄位(檔頭【寫回既有之筆記 md】)
+            const problem = std.mdChanged ? mdFrontProblemOf(md0) : ''
+            if (problem) {
+                const msg = `還原筆記 ${slug}：md 之屬性區塊有問題（${problem}），修正後無法安全寫回——不還原（修正 ${srcMd} 之檔首屬性區塊後重新執行）`
+                if (!dry) throw new Error(msg)
+                out.refused = out.refused || msg
+            }
             rec = { ...rec, ...std.recordPatch }
         }
-        mdNext = std?.mdChanged ? std.md : (srcMd ? readMd(srcMd) : null)
+        mdNext = std?.mdChanged ? std.md : mdRead
     }
     // 邊之計畫(預演與實跑同一判定;edgePlanOf):欲放回之值＝過納入閘之值(本篇之材料取將放回之 md);續作以可見欄位比對現值
     const given = mdNext ? new Map([[slug, noteMaterialText(mdNext.body)]]) : null
@@ -792,10 +853,12 @@ export async function restoreNote(deps, slug, opt = {}) {
     // 先記後寫:本篇與鄰居記待投影、總覽待重建
     ledgers.touch([slug, ...plan.neighbors])
     if (!rec0) {
-        // md(修正後者寫入;不在者自封存副本放回)
+        // md(修正後者寫入;不在者自封存副本放回):現存者比對後才寫,原本不在而已出現者不覆寫(檔頭【寫回既有之筆記 md】)
         if (mdFile && std?.mdChanged) {
-            fsCreateFolder(path.dirname(mdFile))
-            writeMd(mdFile, std.md.front, std.md.body)
+            const text = mdText(std.md.front, std.md.body)
+            const written = mdBase === null ? !fs.existsSync(mdFile) : replaceNoteFile(mdFile, mdBase, text)
+            if (!written) throw new Error(`還原筆記 ${slug}：${NOTE_FILE_CHANGED}`)
+            if (mdBase === null) writeFileAtomic(mdFile, text)
         }
         else if (mdFile && !fs.existsSync(mdFile) && fs.existsSync(files.md)) writeFileAtomic(mdFile, fs.readFileSync(files.md, 'utf8'))
         const ins = await stores.notes.insertNew([rec])
@@ -824,7 +887,7 @@ export async function restoreNote(deps, slug, opt = {}) {
  * @param {Object} deps 輸入 { stores, dirs, clock, log, domain(apply 必給;衝突邊之撤出寫事件帳、投影) }
  * @param {Object} [opt={}] 輸入 { apply:Boolean, project:Boolean(預設 true:當場投影存活之端點;false 只記待投影) }
  * @returns {Promise} 回傳 Promise，resolve 回傳 { dangling, removed, sample:Array, projected? }
- * @throws {Error} apply 而缺 deps.domain(任何寫入前)、世代不符時拋出
+ * @throws {Error} opt 給了而無效、apply 而缺 deps.domain(皆於任何寫入前)、世代不符時拋出
  * @example
  * let state = fs.mkdtempSync(path.join(os.tmpdir(), 'rel-'))
  * let mem = (rows) => {
@@ -853,6 +916,7 @@ export async function restoreNote(deps, slug, opt = {}) {
  * // => 1 1 0
  */
 export async function pruneDangling(deps, opt = {}) {
+    opt = opOptOf('pruneDangling', opt)
     const domain = opt.apply === true ? domainOf(deps, 'pruneDangling') : null
     const { stores, clock } = deps
     // 預演純讀:只讀邊庫＋世代檢核、不開帳(開帳會隔離壞檔);apply 才開帳
@@ -883,7 +947,7 @@ export async function pruneDangling(deps, opt = {}) {
  * @param {Object} deps 輸入 { stores, dirs, clock, log, domain }
  * @param {Object} [opt={}] 輸入 { all:Boolean, onProgress }
  * @returns {Promise} 回傳 Promise，resolve 回傳 projectNotes 之統計＋{ total, backlog }
- * @throws {Error} 缺 deps.domain(任何寫入前)、世代不符時拋出
+ * @throws {Error} opt 給了而無效、缺 deps.domain(皆於任何寫入前)、世代不符時拋出
  * @example
  * let state = fs.mkdtempSync(path.join(os.tmpdir(), 'rel-'))
  * let mem = (rows) => {
@@ -916,6 +980,7 @@ export async function pruneDangling(deps, opt = {}) {
  * // => true true
  */
 export async function projectAll(deps, opt = {}) {
+    opt = opOptOf('projectAll', opt)
     domainOf(deps, 'projectAll')
     const { stores } = deps
     const { ledgers, edges } = await openChecked(deps)
@@ -934,7 +999,7 @@ export async function projectAll(deps, opt = {}) {
  * @param {Object} deps 輸入 { stores, dirs, clock }
  * @param {Object} [opt={}] 輸入 { apply:Boolean, by:String(裁示者;apply 必填), ruling:String(裁示內容;apply 必填) }
  * @returns {Promise} 回傳 Promise，resolve 回傳 { pending, unjudged(本版本未判之邊數合計), applied, waived(豁免之待判數), sample:Array }
- * @throws {Error} apply 而缺裁示者或裁示內容(預演不需裁示)、世代不符時拋出(預演亦檢)
+ * @throws {Error} opt 給了而無效、apply 而缺裁示者或裁示內容(預演不需裁示)、世代不符時拋出(預演亦檢)
  * @example
  * let state = fs.mkdtempSync(path.join(os.tmpdir(), 'rel-'))
  * let mem = (rows) => {
@@ -964,6 +1029,7 @@ export async function projectAll(deps, opt = {}) {
  * // => [ [ 'baseline', 'semi', 1 ] ]
  */
 export async function reevalBaseline(deps, opt = {}) {
+    opt = opOptOf('reevalBaseline', opt)
     const apply = opt.apply === true
     const by = String(opt.by ?? '').trim()
     const ruling = String(opt.ruling ?? '').trim()
@@ -1014,6 +1080,7 @@ export async function reevalBaseline(deps, opt = {}) {
  * @param {Object} deps 輸入 { stores, dirs }
  * @param {Object} [opt={}] 輸入 { apply:Boolean }
  * @returns {Promise} 回傳 Promise，resolve 回傳 { notes:Array(筆記 id), candidates, applied }
+ * @throws {Error} opt 給了而無效時拋出
  * @example
  * let state = fs.mkdtempSync(path.join(os.tmpdir(), 'rel-'))
  * let mem = (rows) => {
@@ -1038,6 +1105,7 @@ export async function reevalBaseline(deps, opt = {}) {
  * // => { notes: [], candidates: 1, applied: 0 }
  */
 export async function reevalRequeue(deps, opt = {}) {
+    opt = opOptOf('reevalRequeue', opt)
     const cand = readAuditRows(path.join(deps.dirs.state, LEDGER_FILES.reeval)).filter((x) => x?.outcome === 'candidate')
     const ids = []
     for (const nid of [...new Set(cand.map((x) => x.note))].sort()) {
@@ -1065,7 +1133,7 @@ export async function reevalRequeue(deps, opt = {}) {
  *   project?:Boolean(預設 true:套用後當場投影兩端) }
  * @returns {Promise} 回傳 Promise，resolve 回傳 { id, found, restorable, reason(不可還原之原因), applied, resumed?(現值已為還原之值:續作), retiredAs?, fixes?, edge?,
  *   reasonReplaced?, ruling:'RS4'|'RS6'|''(視為使用者裁示之標準), rs4Queued:Boolean(登錄 RS4 待判;預演為「將登錄」), projected? }
- * @throws {Error} 缺 deps.domain(任何寫入前)、世代不符、套用裁示而未開 checks 集合(任何寫入前)時拋出;apply 而 deps.clock.iso8() 不帶時差
+ * @throws {Error} opt 或 deps.settings 之衝突核對開關給了而無效、缺 deps.domain(皆於任何寫入前)、世代不符、套用裁示而未開 checks 集合(任何寫入前)時拋出;apply 而 deps.clock.iso8() 不帶時差
  *   (invalid deps.clock.iso8(): …;任何寫入前)亦拋
  * @example
  * let state = fs.mkdtempSync(path.join(os.tmpdir(), 'rel-'))
@@ -1102,7 +1170,9 @@ export async function reevalRequeue(deps, opt = {}) {
  * // => 稽核最後一筆為已還原
  */
 export async function restoreEdge(deps, id, opt = {}) {
+    opt = opOptOf('restoreEdge', opt)
     const domain = domainOf(deps, 'restoreEdge')
+    const conflictCheck = conflictCheckOf(deps, opt, 'restoreEdge')
     const { stores } = deps
     if (opt.apply === true) assertOpClock(deps)
     // 預演(非 apply)純讀:不開帳(開帳會隔離壞檔),稽核直讀;世代檢核照做
@@ -1132,7 +1202,7 @@ export async function restoreEdge(deps, id, opt = {}) {
     if (cur && !resumed) return { id, found: true, restorable: false, reason: '現值已存在（已被重建或從未刪成）', applied: false, retiredAs: rec.reason, ...none }
     if (!g.ok) return { id, found: true, restorable: false, reason: `未達檢定標準：${g.reasons.join('；')}${reasonReplaced ? '' : `（${RELATE_API_HINT.newReason}）`}`, applied: false, retiredAs: rec.reason, reasonReplaced, ...none }
     const view = { from: g.edge.from, to: g.edge.to, type: g.edge.type, ...(reasonReplaced ? { reason: g.edge.reason } : {}) }
-    const std0 = { retiredAs: rec.reason, conflictCheck: conflictCheckOf(deps, opt), source: `restoreEdge 還原（撤出理由 ${rec.reason}）` }
+    const std0 = { retiredAs: rec.reason, conflictCheck, source: `restoreEdge 還原（撤出理由 ${rec.reason}）` }
     const ruling = RULING_STD[rec.reason]
     const isRuling = !!ruling && (ruling === RS4) === (g.edge.type === domain.conflictType)
     if (opt.apply !== true) return { id, found: true, restorable: true, reason: '', applied: false, resumed, retiredAs: rec.reason, fixes: g.fixes, edge: view, reasonReplaced, ...(await restoredStandards(deps, g.edge, pair, { ...std0, apply: false })) }
@@ -1213,7 +1283,7 @@ async function revertedStandards(deps, edge, notes, o) {
  *   how 'row'＝稽核列帶改寫前之三欄而換回、'history'＝由現行邊退一筆(列無此欄之舊帳列,或改寫前本無產出鏈而三欄移除)、'none'＝無須動或判不了;done 為 false 時不動並帶
  *   why〔stores/edgeProvenance 之 PRODUCED_UNDO_WHY:history-mismatch、stage-mismatch、at-unverifiable、newer-than-row、history-dropped〕;預演亦帶),
  *   rs4Queued:Boolean(預演為「將登錄」), projected? }
- * @throws {Error} 缺 deps.domain(任何寫入前)、世代不符、套用裁示而未開 checks 集合(任何寫入前)時拋出;apply 而 deps.clock.iso8() 不帶時差
+ * @throws {Error} opt 或 deps.settings 之衝突核對開關給了而無效、缺 deps.domain(皆於任何寫入前)、世代不符、套用裁示而未開 checks 集合(任何寫入前)時拋出;apply 而 deps.clock.iso8() 不帶時差
  *   (invalid deps.clock.iso8(): …;任何寫入前)亦拋
  * @example
  * let state = fs.mkdtempSync(path.join(os.tmpdir(), 'rel-'))
@@ -1252,7 +1322,9 @@ async function revertedStandards(deps, edge, notes, o) {
  * // => 最後一筆已是撤回（其後無新改寫）
  */
 export async function revertEdgeRevision(deps, id, opt = {}) {
+    opt = opOptOf('revertEdgeRevision', opt)
     const domain = domainOf(deps, 'revertEdgeRevision')
+    const conflictCheck = conflictCheckOf(deps, opt, 'revertEdgeRevision')
     const { stores } = deps
     if (opt.apply === true) assertOpClock(deps)
     // 預演(非 apply)純讀:不開帳,段帳直讀;世代檢核照做
@@ -1282,7 +1354,7 @@ export async function revertEdgeRevision(deps, id, opt = {}) {
     const isConflict = g.edge.type === domain.conflictType
     const ruling = (std === RS4 && isConflict) || (std === RS6 && !isConflict)
     const how = `使用者以 revertEdgeRevision 撤回${ledger.label}之改寫（${base.revertOf}）——${std === RS5 ? '回復改寫前之值' : `裁示${std === RS4 ? '為真衝突' : '關聯成立'}；此值不再自動${std === RS4 ? '核對' : '覆核'}`}`
-    const std0 = { ledger, ruling, how, conflictCheck: conflictCheckOf(deps, opt), source: `revertEdgeRevision 撤回${ledger.label}之改寫` }
+    const std0 = { ledger, ruling, how, conflictCheck, source: `revertEdgeRevision 撤回${ledger.label}之改寫` }
     // 產出鏈:撤回＝可見內容換回改寫前之值,故撤銷該次改寫所留之產出鏈(不追加新紀錄;produced＝現行可見內容之產出者)。取法見 stores/edgeProvenance 檔頭【撤銷而非追加】:
     //   稽核列 edge 帶改寫前之三欄者原樣換回(how 'row');否則由現行邊判(how 'history'),判不了則不動並帶原因字樣(PRODUCED_UNDO_WHY)
     const undo = producedUndoPlanOf(cur, row, EDGE_PRODUCED_STAGES[ledger.key])

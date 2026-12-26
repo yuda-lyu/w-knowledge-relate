@@ -50,8 +50,9 @@ import isarr from 'wsemi/src/isarr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import { oneline } from '../core/capturePackage.mjs'
 import { reserveOf, reserveMsOf, reservedAiCallOf, captureCallMsOf } from '../core/capturePackage.mjs'
-import { RELATE_DEFAULT, relateFeatureProblems } from '../core/relateSettings.mjs'
-import { panelSeats, PANEL_WHY_LABELS } from '../core/summarizePackage.mjs'
+import { relateFeatureProblems, relateSeatsOf } from '../core/relateSettings.mjs'
+import { relateRangeOf } from '../core/relateOptions.mjs'
+import { panelSeats, PANEL_WHY_LABELS, settingsSection } from '../core/summarizePackage.mjs'
 import { STATUS } from '../core/capturePackage.mjs'
 import { putHold, resolveHold, listHolds, holdKey, pipelineDueOf } from '../core/capturePackage.mjs'
 import { recordCheck } from '../core/stores/checks.mjs'
@@ -80,6 +81,7 @@ const voteRow = (v) => ({ seat: v.seat, provider: v.provider || '', verdict: v.v
  *
  * @param {Object} o 輸入 { ctx, rt(relateStage 之 rt;含 pendingConflicts、checkHasher), domain, settings, ai, log, opt }
  * @returns {Promise<Object|null>} 回傳 { det, aiCalls, removed(撤出／隔離者), historyOnly(提案只入 history 之合併) } 或 null(停用)
+ * @throws {Error} opt 或設定之開關、配額、頁大小、次數上限給了而無效、或 opt 含不認得之鍵時拋出(停用時亦驗);已啟用而席位、保留時間給了而無效、或缺集合、席位或 domain 成員時拋出——皆先於任何讀寫
  * @example
  * let dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rel-'))
  * let mem = (rows) => {
@@ -131,18 +133,20 @@ const voteRow = (v) => ({ seat: v.seat, provider: v.provider || '', verdict: v.v
  * // => null
  */
 export async function runConflictCheckSegment(o) {
-    const { ctx, rt, domain, settings, ai, log, opt = {} } = o
-    const cfg = settings.relate.standards.conflictCheck
-    const D = RELATE_DEFAULT.standards.conflictCheck
-    if ((opt.conflictCheck ?? cfg.enabled) !== true) return null
+    const { ctx, rt, domain, settings, ai, log } = o
+    const opt = o.opt ?? {}
+    // 開關、配額、頁大小與次數上限之生效值:給了而無效即拋,先於任何讀寫(core/relateOptions;停用時亦驗)
+    const { conflictCheck: enabled, conflictCheckPerRun: perRun, conflictCheckPageSize: pageSize, conflictCheckMaxTries: maxTries } =
+        relateRangeOf('runConflictCheckSegment', ['conflictCheck', 'conflictCheckPerRun', 'conflictCheckPageSize', 'conflictCheckMaxTries'], opt, settings)
+    if (!enabled) return null
+    // 席位(給了而非物件即拋,不得當成未設)與保留時間:於任何讀寫之前驗完(給錯者不得等到待判已改寫才拋)
+    relateSeatsOf(settings)
+    const keepMs = reserveMsOf(opt.reserveMs ?? ctx.deps.reserveMs, '衝突核對段之 reserveMs')(ctx)
     const { stores, clock } = ctx.deps
     const nowIso = () => clock.iso8()
     const files = rt.ledgers.files
     const stateDir = ctx.deps.dirs.state
-    const perRun = opt.conflictCheckPerRun ?? cfg.perRun ?? D.perRun
-    const pageSize = cfg.pageSize ?? D.pageSize
-    const maxTries = cfg.maxTries ?? D.maxTries
-    const seats = settings.relate.standards.ai || {}
+    const seats = settingsSection('runConflictCheckSegment', settings, 'relate.standards.ai') ?? {}
     const det = { rs4Proposals: 0, rs4Holds: 0, rs4HoldsNoSecond: 0, rs4SourceResolved: 0, rs4Stock: 0, rs4Checked: 0, rs4Kept: 0, rs4ReasonFixed: 0, rs4Downgraded: 0, rs4NotSplit: 0, rs4Retired: 0, rs4Undetermined: 0, rs4Quarantined: 0, rs4Retry: 0, rs4StdRejected: 0, rs4StdFixed: 0, rs4StdRetired: 0, rs4SurfaceRejected: 0, rs4Stale: 0, rs4Third: 0, rs4Written: 0, rs4TimeDeferred: false, rs4Aborted: false, rs4Stopped: false, rs4MdMissing: 0, rs4Pending: 0, rs4Done: 0, rs4Total: 0, edges: 0, conflicts: 0, conflictTouchExtracted: 0, edgesChanged: 0 }
     const out = { det, aiCalls: 0, removed: 0, historyOnly: 0 }
     if (!stores.holds || !stores.checks) throw new Error('衝突核對(relate.standards.conflictCheck.enabled)需要 holds 與 checks 集合')
@@ -294,7 +298,7 @@ export async function runConflictCheckSegment(o) {
     // 段之開工門檻(整段延後、每頁開工前之守門)＝三席首家逾時之最大值;第三席之逐次進門門檻＝該席首家之逾時(stages/relateAiCall 檔頭【逐次進門門檻】)
     const firstMs = captureCallMsOf(settings, [seats.first, seats.second, seats.third])
     const thirdMs = captureCallMsOf(settings, seats.third)
-    const sub = reserveOf(ctx, reserveMsOf(opt.reserveMs ?? ctx.deps.reserveMs, '衝突核對段之 reserveMs')(ctx))
+    const sub = reserveOf(ctx, keepMs)
     /**
      * 登錄待判(重試、逾次、判不了、隔離):使用者負責之待判(要求重試而本輪又未得判定)負責者與下一步不改;逾次改由使用者;其餘依 h。
      *   失敗次數＝登錄之 tries(每次再登錄＋1)——本輪暫緩當下持久之提案待判尚未判過,不算一次

@@ -82,6 +82,7 @@ const show = showSettingValue
 // 各型別之邊界樣本(合格樣本須通過型別判準、不合格樣本須不通過——判準取抓取套件與本段之型別表,樣本先經其篩過再用;各型別須至少各留一個)
 const SAMPLES = {
     pint: { valid: [7, 8], invalid: [0, -1, 1.5, '5', NaN, null, Infinity] },
+    ptimer: { valid: [7, 8], invalid: [0, -1, 1.5, '5', NaN, null, 2147483648] },
     growth: { valid: [4, 1.5], invalid: [0.5, 0, -1, '4', NaN, null, Infinity] },
     p0int: { valid: [7, 8], invalid: [-1, 1.5, '5', NaN, null] },
     bool: { valid: [true, false], invalid: ['true', 1, 0, null] },
@@ -127,11 +128,11 @@ describe('unit-settings', function() {
 
     describe('① 預設值', function() {
 
-        it('回傳 ai、relate、relationIndexTitle、capacity、warnings;未給 cfg、給 {}、給非物件皆同;預設設定無警告', () => {
+        it('回傳 ai、relate、relationIndexTitle、capacity、warnings;未給 cfg(undefined、null)與給 {} 皆同,給了而非一般物件即拋;預設設定無警告', () => {
             const s = RS({})
             assert.deepEqual(Object.keys(s), ['ai', 'relate', 'relationIndexTitle', 'capacity', 'warnings'])
             assert.equal(snap(RS()), snap(s))
-            assert.equal(snap(RS('x')), snap(s))
+            for (const v of ['x', 1, []]) assert.throws(() => RS(v), { message: 'invalid settings: must be a readable object' }, JSON.stringify(v))
             assert.equal(snap(RS(null)), snap(s))
             assert.deepEqual(s.warnings, [])
         })

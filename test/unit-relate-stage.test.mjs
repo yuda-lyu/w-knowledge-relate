@@ -10,7 +10,7 @@ import { recLog, memStore, nullLogger, genClockTZ, setConceptFold, composeChain,
 import { tmpRoot } from './tools/relateTestKit.mjs'
 import { resolveRelateSettings } from '../src/core/relateSettings.mjs'
 import { sha1, defineMw, makeMsg, readJsonlRows } from '../src/core/capturePackage.mjs'
-import { readMd, writeMd, sectionOf, SUMMARIZE_CTX_FLAGS } from '../src/core/summarizePackage.mjs'
+import { readMd, sectionOf, SUMMARIZE_CTX_FLAGS } from '../src/core/summarizePackage.mjs'
 import { createRelateDomain } from '../src/domain/relateDomain.mjs'
 import { stageRelate } from '../src/stages/relateStage.mjs'
 import { mwBuildEdges, mwMarkDirty, RELATE_MAX_RELATIONS_PER_NOTE, pickRelationsOf, coveredItemOf, itemTargetOf, admitItemOf } from '../src/stages/relateChain.mjs'
@@ -28,7 +28,7 @@ import { RELATE_STAGE_KEYS } from '../src/relateObject.mjs'
 import { RELATE_CTX_FLAGS } from '../src/logContract.mjs'
 import { createRelateObject } from '../src/relateObject.mjs'
 // 摘要套件之件(重標子階段與其 domain、筆記組裝、frontmatter 之解析)與子階段之 ctx(bagCtx)經測試專用之橋接取得
-import { stageRetag, createRetagDomain, createSummarizeDomain, buildNote, parseFrontmatter, bagCtx } from './tools/summarizeForTest.mjs'
+import { stageRetag, createRetagDomain, createSummarizeDomain, buildNote, parseFrontmatter, bagCtx, writeMd } from './tools/summarizeForTest.mjs'
 
 let TMP = ''
 const clock = genClockTZ('Asia/Taipei')
@@ -512,8 +512,7 @@ describe('unit-relate-stage', function() {
                 { id: 'c', concepts: [], category: 'other', createdAt: '2026-01-03' },
             ]
             const target = { id: 'z', concepts: ['x'], category: 'c' }
-            assert.equal(pickCandidates(target, notes, 'not-a-number').length, 3, 'limit 非非負整數:不限,回傳全部候選')
-            assert.equal(pickCandidates(target, notes, -1).length, 3, '負數非非負整數:同樣不限')
+            for (const none of [undefined, null]) assert.equal(pickCandidates(target, notes, none).length, 3, 'limit 未給:不限,回傳全部候選')
             assert.deepEqual(pickCandidates(target, notes, 0), [], 'limit=0 為有效非負整數,不得誤當成「不限」')
             assert.deepEqual(pickCandidates(target, notes, 1).map((n) => n.id), ['b'], '分數依共享概念與類別排序不變:同分依 createdAt 新到舊')
         })
@@ -665,8 +664,8 @@ describe('unit-relate-stage', function() {
             assert.equal(g.edges.length, 1)
         })
 
-        it('mwBuildEdges:opt 非物件視為{},不拋錯;有效輸入組裝邊陣列不變', async () => {
-            const bad = mwBuildEdges('not-object')
+        it('mwBuildEdges:opt 為 null 視為未給;有效輸入組裝邊陣列不變', async () => {
+            const bad = mwBuildEdges(null)
             assert.equal(bad.name, 'buildEdges')
 
             const mw = mwBuildEdges({ maxRelationsPerNote: 4 })
@@ -728,11 +727,11 @@ describe('unit-relate-stage', function() {
             assert.deepEqual(await lineOf(ID, s61), [`INFO 關聯：slug 尾碼救回 ${s61.slice(0, 60)}... → ${ID}`])
         })
 
-        it('mwRebuildRelationIndex/stageRelate/stageRelateProject/stageRelationIndex:opt 非物件皆視為{},不拋錯', () => {
-            assert.equal(mwRebuildRelationIndex('not-object').name, 'rebuild')
-            assert.equal(typeof stageRelate('not-object').run, 'function')
-            assert.equal(typeof stageRelateProject('not-object').run, 'function')
-            assert.equal(typeof stageRelationIndex('not-object').run, 'function')
+        it('mwRebuildRelationIndex/stageRelate/stageRelateProject/stageRelationIndex:opt 為 null 皆視為未給', () => {
+            assert.equal(mwRebuildRelationIndex(null).name, 'rebuild')
+            assert.equal(typeof stageRelate(null).run, 'function')
+            assert.equal(typeof stageRelateProject(null).run, 'function')
+            assert.equal(typeof stageRelationIndex(null).run, 'function')
         })
 
         it('stageRelate:有效輸入(筆記不足 2 篇)行為不變', async () => {

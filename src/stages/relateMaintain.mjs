@@ -12,6 +12,7 @@
 
 import isobj from 'wsemi/src/isobj.mjs'
 import { noteConsumedOf, msOfTimeTZParam } from '../core/capturePackage.mjs'
+import { strictReader, boolOf } from '../core/summarizePackage.mjs'
 import { writeEdge, domainTypeRenamerOf, buildAdjacency } from '../stores/edgeStore.mjs'
 import { stampEdge, EDGE_PRODUCED_STAGES } from '../stores/edgeProvenance.mjs'
 import { LEDGER_FILES } from '../stores/relateLedgers.mjs'
@@ -20,6 +21,9 @@ import { needsReeval } from '../stores/relatedNotes.mjs'
 import { relateHoldDeadlineOf, RELATE_API_HINT, RELATE_HOLD_NEXT } from '../stores/relateHolds.mjs'
 import { queueEdgeReview } from '../standards/edgeQueue.mjs'
 
+/** maintainRelations 之輸入之可用鍵 */
+const MAINTAIN_KEYS = Object.freeze(['stores', 'edges', 'byId', 'ledgers', 'domain', 'stateDir', 'nowIso', 'log', 'edgeReviewOn', 'prov'])
+
 /**
  * 開工前之維護(無 AI;見檔頭):型別改名之改寫與清單外告警(既有邊覆核開啟時另登錄 RS6 待判)、墓碑驅動之懸空清理、內容變更之反應
  *
@@ -27,7 +31,7 @@ import { queueEdgeReview } from '../standards/edgeQueue.mjs'
  *   prov?:Object(邊之產出鏈之產出者工廠,stores/edgeProvenance 之 createEdgeProvenance;型別改名之改寫追加 standards-fix 之產出者;未給即不寫產出鏈) };
  *   nowIso 為寫入時刻;交覆核時(edgeReviewOn 且有 holds)另為待判期限起點,須帶時差(YYYY-MM-DDTHH:mm:ss[.sss] 加 Z 或 ±hh:mm)
  * @returns {Promise} 回傳 Promise，resolve 回傳 { edges(清理後), typeRenamed, typeOffList, typeOffListQueued, retired, dangling, changedSeen, changedTouchExtracted }
- * @throws {Error} 交覆核而 nowIso 不帶時差(invalid o.nowIso: …)或待判期限超出年份 0000～9999 時拋出(任何改寫之前)
+ * @throws {Error} o 給了而非物件、含不認得之鍵、o.edgeReviewOn 給了而非布林、交覆核而 nowIso 不帶時差(invalid o.nowIso: …)或待判期限超出年份 0000～9999 時拋出(任何改寫之前)
  * @example
  * let state = fs.mkdtempSync(path.join(os.tmpdir(), 'rel-'))
  * let ledgers = openRelateLedgers(state)
@@ -50,8 +54,10 @@ import { queueEdgeReview } from '../standards/edgeQueue.mjs'
  */
 export async function maintainRelations(o) {
     const { stores, byId, ledgers, domain, nowIso, log } = o
+    // 是否交覆核:給了而非布林即拋(當成關閉則清單外型別只警告而不登錄待判)
+    const edgeReviewOn = boolOf(strictReader('maintainRelations', o, 'o', MAINTAIN_KEYS), 'edgeReviewOn', false)
     // 清單外型別交覆核時 nowIso 為待判期限起點:於任何改寫之前驗(不帶時差者不得先改名、到登錄待判才失敗)
-    const queueOffList = o.edgeReviewOn === true && !!stores.holds
+    const queueOffList = edgeReviewOn && !!stores.holds
     if (queueOffList) {
         msOfTimeTZParam(nowIso, 'o.nowIso', { required: true })
         relateHoldDeadlineOf(nowIso)
@@ -101,7 +107,7 @@ export async function maintainRelations(o) {
             if (r === 'queued') det.typeOffListQueued++
         }
     }
-    if (off.size) log.warn(`關聯型別不在現行清單：${[...off].map(([t, n]) => `「${t}」${n} 條`).join('、')}——既有邊不自動改寫（詞彙表改名請以 relationTypeRenames 宣告${o.edgeReviewOn === true && stores.holds ? `；已交既有邊覆核重判型別，本輪新登錄待判 ${det.typeOffListQueued} 條` : '；或開啟既有邊覆核（relate.standards.edgeReview.enabled）由兩席重判型別'}）`)
+    if (off.size) log.warn(`關聯型別不在現行清單：${[...off].map(([t, n]) => `「${t}」${n} 條`).join('、')}——既有邊不自動改寫（詞彙表改名請以 relationTypeRenames 宣告${queueOffList ? `；已交既有邊覆核重判型別，本輪新登錄待判 ${det.typeOffListQueued} 條` : '；或開啟既有邊覆核（relate.standards.edgeReview.enabled）由兩席重判型別'}）`)
     // 墓碑驅動之懸空清理(撤出單一實作)
     const retiredIds = new Set()
     for (const e of edges) {

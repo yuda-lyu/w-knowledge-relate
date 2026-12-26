@@ -23,6 +23,7 @@ import { defineMw, count } from '../core/capturePackage.mjs'
 import { makeEdge, persistEdge, addToAdjacency } from '../stores/edgeStore.mjs'
 import { EDGE_PRODUCED_STAGES } from '../stores/edgeProvenance.mjs'
 import { RELATE_SEGMENTS, relateSeatPathOf } from '../core/relateSettings.mjs'
+import { strictReader, countOf } from '../core/summarizePackage.mjs'
 import { isRelated } from '../stores/relatedNotes.mjs'
 import { packIds, REEVAL_REPROPOSE_DAYS } from '../stores/reevalPolicy.mjs'
 import { rotationCursorOf, ROTATION_RESET } from '../stores/rotationPolicy.mjs'
@@ -122,6 +123,7 @@ export function coveredItemOf(it, o) {
  * @param {Array} edges 輸入過閘之提案(依回覆之序;各項含 to、type);非陣列視為[]
  * @param {Object} [o={}] 輸入 { conflictType:String(衝突型之名), max?:Integer(單篇上限;未給取 RELATE_MAX_RELATIONS_PER_NOTE) }
  * @returns {Object} 回傳 { edges:Array(提出之邊), dup:Array(同一對象而捨去者), cut:Array(逾上限而截去者) }
+ * @throws {Error} o 給了而非物件、含不認得之鍵、或 max 給了而非非負整數時拋出
  * @example
  * let r = pickRelationsOf([{ to: 'a', type: '同類' }, { to: 'a', type: '衝突' }, { to: 'b', type: '同類' }], { conflictType: '衝突', max: 1 })
  * console.log(r.edges.map((e) => `${e.to}:${e.type}`), r.dup.length, r.cut.map((e) => e.to))
@@ -129,7 +131,7 @@ export function coveredItemOf(it, o) {
  */
 export function pickRelationsOf(edges, o = {}) {
     const ct = o?.conflictType
-    const max = o?.max ?? RELATE_MAX_RELATIONS_PER_NOTE
+    const max = countOf(strictReader('pickRelationsOf', o, 'o', ['conflictType', 'max']), 'max', RELATE_MAX_RELATIONS_PER_NOTE, 0)
     const byTo = new Map()
     const dup = []
     for (const e of isarr(edges) ? edges : []) {
@@ -155,9 +157,10 @@ export function pickRelationsOf(edges, o = {}) {
  * 計數 edgeStdRejected(未達標準不納入之條數)、edgeStdFixed(修正後納入之條數)、relateDupDropped(同一對象之多條只取一條而捨去者)、
  * relateCapDropped(合格而逾單篇上限被截去者;檔頭【納入閘,逐條剔除】);不短路(恆呼叫 next)
  *
- * @param {Object} [opt={}] 輸入設定物件，非物件則視為{}
- * @param {Integer} [opt.maxRelationsPerNote=RELATE_MAX_RELATIONS_PER_NOTE] 輸入單篇最多取用之關聯數(超過時衝突型優先保留)
+ * @param {Object} [opt={}] 輸入設定物件，未給(undefined、null)視為{}；只收下列之鍵
+ * @param {Integer} [opt.maxRelationsPerNote=RELATE_MAX_RELATIONS_PER_NOTE] 輸入單篇最多取用之關聯數(非負整數;超過時衝突型優先保留)
  * @returns {Object} 回傳 defineMw 產物
+ * @throws {Error} opt 給了而非一般物件、含不認得之鍵、或 maxRelationsPerNote 給了而非非負整數時拋出(建構期)
  * @example
  * let domain = createRelateDomain({})
  * let a = { id: 'a', title: '波動度目標化', summary: '以波動度調整部位大小' }
@@ -185,16 +188,14 @@ export function pickRelationsOf(edges, o = {}) {
 export const mwBuildEdges = (opt = {}) => {
 
     //check
-    if (!isobj(opt)) {
-        opt = {}
-    }
+    //   單篇上限於建構時驗:給錯者若照用,slice 之結果不可預期(收 '2' 而比較與截取之判法不同、收 -1 而少取一條)
+    const max = countOf(strictReader('mwBuildEdges', opt, 'opt', ['maxRelationsPerNote']), 'maxRelationsPerNote', RELATE_MAX_RELATIONS_PER_NOTE, 0)
 
     return defineMw({
         name: 'buildEdges',
         handle: async (msg, ctx, next) => {
             const { clock } = ctx.deps
             const { note: t, _aiItem: item, _resolver: resolve, _candidates: cands, _domain: domain, _rt: rt } = msg.data
-            const max = opt.maxRelationsPerNote ?? RELATE_MAX_RELATIONS_PER_NOTE
             const nowIso = clock.iso8()
             const o = { target: t, resolve, candidates: new Map((cands || []).map((c) => [c.id, c])), domain, hasNote: (id) => (isfun(rt?.isLive) ? rt.isLive(id) : !!rt?.byId?.has(id)), nowIso, locale: ctx.deps.locale }
             // 逐條納入(admitItemOf 之單一迴圈);不合格者計數並列出,救回與修正者各記一行

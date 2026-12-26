@@ -4,7 +4,7 @@
 //   ①公開模組各列一次,export * 與載入期重名檢查(NAMESPACES)取同一組模組;入口只有具名匯出
 //   ②兩個公開模組匯出同名而不同實體時載入即拋(export * 會靜默剔除該名,以具名匯入取用時才爆)
 //   ③不列入者:兩個單一匯入點 core/capturePackage.mjs(抓取埠)、core/summarizePackage.mjs(摘要埠)——不是本套件之公開模組;
-//     抓取與摘要之件(含待判之處置 API)自其套件取用
+//     抓取與摘要之件(含待判之處置 API)自其套件取用;範圍選項之讀法 core/relateOptions.mjs(內部件:各段之生效值與可用鍵)
 // 名稱之全集由各公開模組之命名空間推導(不手寫全部名稱:他模組新增之匯出自然掛入);關鍵積木之抽查只列既有之名。
 // 執行:自套件根 node <mocha> test/unit-relate-entry.test.mjs
 // 【以本檔位置定根,不用 cwd】本測試會 import(＝執行)根下每一支 .mjs,套件根須與 cwd 無關
@@ -21,8 +21,8 @@ import { sourceFilesOf, lexSource } from './tools/captureForTest.mjs'
 
 const PKG = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
-// 不是公開模組:兩個單一匯入點(轉出抓取／摘要套件之件)
-const NOT_PUBLIC = new Set(['core/capturePackage.mjs', 'core/summarizePackage.mjs'])
+// 不是公開模組:兩個單一匯入點(轉出抓取／摘要套件之件)、範圍選項之讀法(內部件)
+const NOT_PUBLIC = new Set(['core/capturePackage.mjs', 'core/summarizePackage.mjs', 'core/relateOptions.mjs'])
 
 // 入口中與抓取套件之件同一實體之名:關聯之詞彙表模組轉出抓取套件之知識庫稱呼函數(詞彙之 kbLabel 鍵屬各套件共用)
 const CAPTURE_SAME_ALLOWED = Object.freeze({ kbLabelOf: 'kbLabelOf' })
@@ -30,7 +30,7 @@ const CAPTURE_SAME_ALLOWED = Object.freeze({ kbLabelOf: 'kbLabelOf' })
 // 入口中與摘要套件之件同一實體之名:關聯之 ai 段即摘要套件之 ai 段(以本套件之名別名轉出同一物件,不另寫)
 const SUMMARIZE_SAME_ALLOWED = Object.freeze({ RELATE_AI_DEFAULT: 'SUMMARIZE_AI_DEFAULT', RELATE_AI_SCHEMA: 'SUMMARIZE_AI_SCHEMA', RELATE_SECTION_TITLES: 'PROJECTION_SECTION_TITLES' })
 
-/** 套件 src/ 下之公開模組(.mjs;相對於 src;走訪取抓取套件之 sourceFilesOf;不含入口與兩個匯入點) */
+/** 套件 src/ 下之公開模組(.mjs;相對於 src;走訪取抓取套件之 sourceFilesOf;不含入口與 NOT_PUBLIC) */
 const libraryFiles = () => sourceFilesOf(path.join(PKG, 'src')).filter((f) => f !== 'WKnowledgeRelate.mjs' && !NOT_PUBLIC.has(f))
 
 /**

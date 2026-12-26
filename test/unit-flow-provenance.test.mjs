@@ -7,13 +7,12 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { recLog, deepMerge, memStore, genClockTZ, withCheck, removeRoots, STOCK_LEDGER_FILE } from './tools/captureForTest.mjs'
-import { bagCtx } from './tools/summarizeForTest.mjs'
+import { bagCtx, writeMd } from './tools/summarizeForTest.mjs'
 import {
     tmpRoot, resetConceptFold, landNote, scriptedAi, relateAnswer, buildTestRelate, withStores, seedNotes, readJsonFile, PKG_ROOT,
 } from './tools/relateTestKit.mjs'
 import { resolveRelateSettings } from '../src/core/relateSettings.mjs'
 import { readJsonlRows, holdKey, stdReport } from '../src/core/capturePackage.mjs'
-import { writeMd } from '../src/core/summarizePackage.mjs'
 import { createRelateDomain } from '../src/domain/relateDomain.mjs'
 import { stageRelate } from '../src/stages/relateStage.mjs'
 import { rebuildRelationIndex } from '../src/stages/relationIndexStage.mjs'

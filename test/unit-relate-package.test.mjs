@@ -7,6 +7,7 @@
 //   (test/tools/captureForTest.mjs、test/tools/summarizeForTest.mjs;另可取上游之共用測試件 test/tools/*,如領域中立詞表)亦許可;
 //   不得引用專案既有程式與資料;本套件之 src/core/ 不得有與抓取套件、
 //   摘要套件之 core/ 同相對路徑之檔(同名異實;各套件各自之匯入點以檔名清單豁免);匯入點所列名稱皆可自其主入口解析;非測試檔不引用 test/ 下之檔
+//   【摘要套件之內部件】主入口未匯出者由摘要埠以子路徑取,逐條列於 PORTS 之 sub;增減須改該表
 //   【指定詞以骨架比對】先剝註解與字串(抓取套件之 test/tools/sourceScan 之 specifiersOf,經 test/tools/captureForTest 取用)再比對 import／export 之形式:註解含分號、引號或
 //   「import … from …」之字樣時不會漏抓或誤抓(掃描器自檢釘住)
 // ② package.json:名稱與入口、scripts 為 test(mocha 標準指令)與 deploy;dependencies＝src/ 實際 import 之 npm 套件＋兩套件(經匯入點)、devDependencies＝
@@ -18,7 +19,7 @@
 //   不含特定產業領域之詞彙;具名例外只有 'stock'(核對帳與覆核帳之入口欄之持久化值＝存量)
 // ④ 舊名、沿革與面向使用者之字樣:原始碼(非測試,含 bench)、package.json 與 README 逐行不含舊之套件名與以 extract 指稱之名、沿革指標、
 //   他工作之名與執行端之指令;字串字面與 README 不含執行端之指令名、他工作名與帳本代號(判準取抓取套件之 test/tools/historyMarks)
-// ⑤ 壓行之單一實作:src/ 不自寫「連續空白換一個空格」(取抓取套件之 oneline)
+// ⑤ 壓行與排序之單一實作:src/ 不自寫「連續空白換一個空格」(取抓取套件之 oneline);字串之先後一律取抓取套件之 cmp(碼元序),不用依語系之 localeCompare、Intl.Collator
 // 執行:在套件根 node <mocha> test/unit-relate-package.test.mjs(暫存 test/_tmp/relate-package-<pid>,測完即刪;不連網、不呼叫 AI)
 
 import assert from 'node:assert/strict'
@@ -75,14 +76,14 @@ function readText(rel) {
  */
 const PORTS = Object.fromEntries([
     ['capture', { label: '抓取套件', file: 'src/core/capturePackage.mjs', bridge: 'test/tools/captureForTest.mjs', pkg: 'w-knowledge-capture', entryName: 'WKnowledgeCapture.mjs' }],
-    ['summarize', { label: '摘要套件', file: 'src/core/summarizePackage.mjs', bridge: 'test/tools/summarizeForTest.mjs', pkg: 'w-knowledge-summarize', entryName: 'WKnowledgeSummarize.mjs' }],
+    ['summarize', { label: '摘要套件', file: 'src/core/summarizePackage.mjs', bridge: 'test/tools/summarizeForTest.mjs', pkg: 'w-knowledge-summarize', entryName: 'WKnowledgeSummarize.mjs', sub: ['src/core/strictOpts.mjs', 'src/stores/noteFile.mjs', 'src/stores/openRun.mjs'] }],
 ].map(([k, p]) => {
     const spec = specifiersOf(readText(p.file) || '')[0] || ''
     const local = spec.startsWith('.')
     const entry = (local ? path.resolve(ROOT, 'src/core', spec) : fileURLToPath(import.meta.resolve(spec))).replace(/\\/g, '/')
     const root = path.dirname(entry)
     const pkgRoot = local ? root : path.dirname(fileURLToPath(import.meta.resolve(`${p.pkg}/package.json`))).replace(/\\/g, '/')
-    return [k, { ...p, spec, local, entry, root, pkgRoot, entrySpec: `${p.pkg}/src/${p.entryName}` }]
+    return [k, { ...p, spec, local, entry, root, pkgRoot, entrySpec: `${p.pkg}/src/${p.entryName}`, subSpecs: (p.sub || []).map((s) => `${p.pkg}/${s}`) }]
 }))
 
 /** 專案內不屬本套件之目錄名:指定詞以之起頭即引用專案既有程式或資料 */
@@ -120,6 +121,7 @@ function classify(file, spec) {
         // npm 套件之形:匯入點(與橋接)只指向其主入口「套件名/src/入口檔」;測試專用之橋接另可取其共用測試件「套件名/test/tools/<檔>」(須為實有檔)
         if (file !== port.file && file !== port.bridge) return { kind: 'package', pkg, problem: `${port.label}須經單一匯入點 ${port.file} 取用 → ${spec}` }
         if (spec === port.entrySpec) return { kind: 'package', pkg }
+        if (file === port.file && port.subSpecs.includes(spec) && fs.existsSync(path.join(port.pkgRoot, spec.slice(pkg.length + 1)))) return { kind: 'package', pkg }
         if (file === port.bridge && spec.startsWith(`${pkg}/test/tools/`) && fs.existsSync(path.join(port.pkgRoot, spec.slice(pkg.length + 1)))) return { kind: 'package', pkg }
         return { kind: 'package', pkg, problem: `取${port.label}須指向其主入口 ${port.entrySpec}(測試專用之橋接另可取其 test/tools/)→ ${spec}` }
     }
@@ -187,7 +189,10 @@ describe('unit-relate-package', function() {
             assert.match(classify('src/stages/x.mjs', PORTS.summarize.entrySpec).problem, /摘要套件須經單一匯入點 src\/core\/summarizePackage\.mjs/)
             assert.match(classify(PORTS.capture.file, `${PORTS.capture.pkg}/src/core/kernel.mjs`).problem, /指向其主入口/, '匯入點只可指向主入口')
             assert.match(classify(PORTS.capture.bridge, `${PORTS.capture.pkg}/test/tools/nope.mjs`).problem, /指向其主入口/, '橋接只可取其 test/tools/ 之實有檔')
-            assert.match(classify(PORTS.summarize.file, `${PORTS.summarize.pkg}/src/core/md/md.mjs`).problem, /指向其主入口/, '摘要埠只可指向主入口')
+            assert.match(classify(PORTS.summarize.file, `${PORTS.summarize.pkg}/src/core/md/md.mjs`).problem, /指向其主入口/, '摘要埠只可指向主入口與所列之子路徑')
+            assert.deepEqual(classify(PORTS.summarize.file, PORTS.summarize.subSpecs[0]), { kind: 'package', pkg: PORTS.summarize.pkg })
+            assert.match(classify(PORTS.summarize.bridge, PORTS.summarize.subSpecs[0]).problem, /指向其主入口/, '所列之子路徑只供摘要埠取')
+            assert.match(classify('src/stages/x.mjs', PORTS.summarize.subSpecs[0]).problem, /須經單一匯入點/)
             assert.deepEqual(classify(PORTS.summarize.bridge, `${PORTS.summarize.pkg}/test/tools/noteKit.mjs`), { kind: 'package', pkg: PORTS.summarize.pkg }, '橋接可取摘要套件 test/tools/ 之實有檔')
             assert.match(classify('src/stages/x.mjs', PORTS.capture.pkg).problem, /須經單一匯入點/)
             assert.match(classify('src/stages/x.mjs', PORTS.summarize.pkg).problem, /須經單一匯入點/)
@@ -216,7 +221,7 @@ describe('unit-relate-package', function() {
                 assert.ok(via.includes(p.file), `${p.file} 引用${p.label}`)
                 assert.deepEqual(via.filter((f) => f !== p.file && f !== p.bridge), [], `${p.label}只經匯入點與測試橋接`)
                 assert.equal(path.basename(p.entry), p.entryName)
-                assert.deepEqual(specifiersOf(readText(p.file)), [p.spec], `${p.file} 只有一個指定詞(移植時只改此處)`)
+                assert.deepEqual(specifiersOf(readText(p.file)), [p.spec, ...p.subSpecs], `${p.file} 只指向主入口與所列之子路徑(移植時只改此處)`)
             }
         })
 
@@ -602,8 +607,8 @@ describe('unit-relate-package', function() {
         })
     })
 
-    // ═══════════════════════ ⑤ 壓行之單一實作 ═══════════════════════
-    describe('⑤ 壓行之單一實作', () => {
+    // ═══════════════════════ ⑤ 壓行與排序之單一實作 ═══════════════════════
+    describe('⑤ 壓行與排序之單一實作', () => {
 
         it('src/ 不自寫「連續空白換一個空格」:一律取抓取套件之 oneline(值, null)', () => {
             // 判準:以 replace 將 \s+ 換成一個空格(引號種類、旗標、空白不拘)
@@ -614,6 +619,14 @@ describe('unit-relate-package', function() {
             assert.ok(files.length >= 50, `掃描量過少:${files.length}`)
             const hits = files.flatMap((f) => (readText(f) || '').split('\n').map((l, i) => [l, `${f}:${i + 1}`]).filter(([l]) => SELF.test(l)).map(([, at]) => at))
             assert.deepEqual(hits, [])
+        })
+
+        it('src/ 之字串比較不依語系:不含 localeCompare、Intl.Collator(次序隨執行環境之語系與 ICU 版本而變;一律取抓取套件之 cmp)', () => {
+            const LOCALE = /\blocaleCompare\b|\bCollator\b/
+            assert.deepEqual(['a.localeCompare(b)', 'new Intl.Collator()', 'cmp(a, b)'].map((s) => LOCALE.test(lexSource(s).skeleton)), [true, true, false], '判準自檢')
+            const files = sourceFiles().filter((f) => f.startsWith('src/'))
+            assert.deepEqual(files.filter((f) => LOCALE.test(lexSource(readText(f) || '').skeleton)), [])
+            assert.ok(files.filter((f) => /\bcmp\(/.test(lexSource(readText(f) || '').skeleton)).length >= 5, '前提:掃描得到取用 cmp 之檔')
         })
     })
 })

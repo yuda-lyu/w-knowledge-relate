@@ -17,12 +17,15 @@
 //   小組之組成、同家之判定與警告之字樣取摘要套件之判定小組設定面(panelConfig;三工作同一份);小組之開啟與成員之必填由功能表(RELATE_FEATURES)推導。
 // 【功能表】檢定標準與重評之各功能(稱呼、開啟判準、判定小組之必填席、所需之 domain 成員)只在 RELATE_FEATURES:執行期件之啟動期檢核、
 //   各段之執行期檢核(抓取套件之 featureProblemsOf)、判定小組之必填與席位檢核工具同讀。
+// 【未經解析之設定亦嚴格】開關與席位所經之各節一律以摘要套件之嚴格讀取(settingsSection、settingsReader、enabledOf、countOf)取:給了而無效即拋,
+//   不得當成未開啟或未設——resolveRelateSettings 之產物本已逐鍵驗過,此處守的是直接給入之同形設定。
+//   席位本身亦同(settingsSection 取至席位之路徑):給了(非 undefined、null)而非一般物件即拋並指出其設定路徑,不得當成未設而沿用他席或不列。
 
 import isobj from 'wsemi/src/isobj.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isday from 'wsemi/src/isday.mjs'
 import { mergeSettingsGroup, featureProblemsOf, seatsFrom, seatLabelsFrom, checkKeys, msOfTimeTZ } from './capturePackage.mjs'
-import { SUMMARIZE_AI_DEFAULT, SUMMARIZE_AI_SCHEMA, PANEL_SCHEMA, panelGroupOf, panelSameProviderWarnings, panelSeatRowsOf, notesInflowProblem } from './summarizePackage.mjs'
+import { SUMMARIZE_AI_DEFAULT, SUMMARIZE_AI_SCHEMA, PANEL_SCHEMA, panelGroupOf, panelSameProviderWarnings, panelSeatRowsOf, notesInflowProblem, strictReader, settingsSection, settingsReader, enabledOf, countOf } from './summarizePackage.mjs'
 
 
 /** ai 段之預設:摘要套件之 ai 段(抓取套件之 AI 調度層預設＋健康降序＋同時併發之 AI 呼叫數;同一物件,不另寫) */
@@ -168,7 +171,8 @@ export const RELATE_CAPACITY_DESC = Object.freeze({
  * 關聯之功能表(唯一一份;抓取套件之 featureProblemsOf 之表):重評與檢定標準之各功能——稱呼(含開啟之設定)、開啟判準、判定小組之必填席、
  *   所需之關聯 domain 之函數成員。重評之兩席皆有沿用之規則(first 未設即 relate.ai、second 未設即 first),故無必填席;衝突核對之新衝突以
  *   提案席為另一票,只須 first(既有邊另需 second,未設時既有邊不核——見 stages/conflictCheckSegment);既有邊覆核無提案席,first、second 皆須給。
- *   執行期件之啟動期檢核、各段之執行期檢核(relateFeatureProblems)、判定小組之開啟與成員之必填(relatePanelsOf)、席位檢核工具同讀
+ *   執行期件之啟動期檢核、各段之執行期檢核(relateFeatureProblems)、判定小組之開啟與成員之必填(relatePanelsOf)、席位檢核工具同讀。
+ *   開關給了而非布林、篇數給了而非非負整數者,各讀者皆拋(檔頭【未經解析之設定亦嚴格】)
  *
  * @type {Array}
  */
@@ -176,21 +180,21 @@ export const RELATE_FEATURES = Object.freeze([
     {
         key: 'reeval',
         what: '關聯重評(relate.reeval.perRun > 0)',
-        on: (s) => s?.relate?.reeval?.perRun > 0,
+        on: (s) => countOf(settingsReader('RELATE_FEATURES', s, 'relate.reeval'), 'perRun', 0, 0) > 0,
         panel: { path: 'relate.reeval.ai', seats: [] },
         members: ['buildReevalPrompt'],
     },
     {
         key: 'conflictCheck',
         what: '衝突核對(relate.standards.conflictCheck.enabled)',
-        on: (s) => s?.relate?.standards?.conflictCheck?.enabled === true,
+        on: (s) => enabledOf('RELATE_FEATURES', s, 'relate.standards.conflictCheck'),
         panel: { path: 'relate.standards.ai', seats: ['first'] },
         members: ['buildConflictCheckPrompt'],
     },
     {
         key: 'edgeReview',
         what: '既有邊覆核(relate.standards.edgeReview.enabled)',
-        on: (s) => s?.relate?.standards?.edgeReview?.enabled === true,
+        on: (s) => enabledOf('RELATE_FEATURES', s, 'relate.standards.edgeReview'),
         panel: { path: 'relate.standards.ai', seats: ['first', 'second'] },
         members: ['buildEdgeReviewPrompt'],
     },
@@ -238,13 +242,13 @@ const PANEL_DEFS = Object.freeze([
         path: 'relate.standards.ai',
         name: '衝突核對／既有邊覆核',
         members: (s) => [
-            ...['first', 'second', 'third'].map((k) => ({ key: k, label: k, seat: s.relate.standards.ai[k] })),
-            { label: '提案席 relate.ai', seat: s.relate.ai, required: false },
-            ...(s.relate.reverse.ai ? [{ label: '提案席 relate.reverse.ai', seat: s.relate.reverse.ai, required: false }] : []),
+            ...['first', 'second', 'third'].map((k) => ({ key: k, label: k, seat: settingsSection('relatePanelsOf', s, `relate.standards.ai.${k}`) })),
+            { label: '提案席 relate.ai', seat: relateSeatOf(s, 'relate'), required: false },
+            ...(relateSeatPathOf(s, 'reverse') === 'relate.reverse.ai' ? [{ label: '提案席 relate.reverse.ai', seat: relateSeatOf(s, 'reverse'), required: false }] : []),
         ],
         ballots: (s, on) => [
             [0, 1, 2],
-            ...(on.has('conflictCheck') || !on.has('edgeReview') ? [[3, 0, 2], ...(s.relate.reverse.ai ? [[4, 0, 2]] : [])] : []),
+            ...(on.has('conflictCheck') || !on.has('edgeReview') ? [[3, 0, 2], ...(relateSeatPathOf(s, 'reverse') === 'relate.reverse.ai' ? [[4, 0, 2]] : [])] : []),
         ],
     },
 ].map((x) => Object.freeze(x)))
@@ -255,12 +259,13 @@ const PANEL_DEFS = Object.freeze([
  *
  * @param {Object} settings 輸入已解析之設定(取 relate;本套件或組裝者之 resolve 產物皆可)
  * @returns {Array} 回傳 [{ std, path, name, on:Boolean, members:[{ label, seat:Object|null, required:Boolean }], ballots:[[i, j, k]] }](無 relate 段回 [])
+ * @throws {Error} settings、relate 段、其下之節或席位給了而非一般物件、或功能開關給了而無效時拋出(invalid settings…: …)
  * @example
  * console.log(relatePanelsOf(resolveRelateSettings({})).map((g) => `${g.std}:${g.on}`))
  * // => [ 'RS5:false', 'RS4／RS6:false' ]
  */
 export function relatePanelsOf(settings) {
-    if (!isobj(settings?.relate)) return []
+    if (!settingsSection('relatePanelsOf', settings, 'relate')) return []
     return PANEL_DEFS.map((d) => panelGroupOf(d, settings, RELATE_FEATURES))
 }
 
@@ -301,12 +306,12 @@ const SECTIONS = Object.freeze(['ai', 'relate', 'relationIndexTitle'])
  * ai／relate 兩段逐組覆寫,每組依 schema 驗鍵集、型別與值域(檔頭);另取關聯總覽之標題、推導容量(capacity)並產生啟動期警告(warnings;
  *   進料上界屬組裝者,此處只含判定小組之同家警告——容量警告見 relateWarningsOf 之 inflow)
  *
- * @param {Object} [cfg={}] 輸入執行端設定覆寫物件，非物件時視為{};只收 ai、relate、relationIndexTitle(總組裝只交原給之段)
+ * @param {Object} [cfg={}] 輸入執行端設定覆寫物件，未給(undefined、null)時為全部預設;只收 ai、relate、relationIndexTitle(總組裝只交原給之段)
  * @param {Object} [cfg.ai] 輸入 AI 調度層與併發之覆寫(鍵見 RELATE_AI_SCHEMA)
  * @param {Object} [cfg.relate] 輸入關聯之覆寫(鍵見 RELATE_SCHEMA)
  * @param {String} [cfg.relationIndexTitle] 輸入關聯總覽之標題(非空字串),未給為 RELATE_INDEX_TITLE
  * @returns {Object} 回傳 { ai, relate, relationIndexTitle, capacity:{ relate }, warnings:字串陣列 }
- * @throws {Error} 含上述以外之段(打錯之段名若靜默略過,該段即維持預設而無人察覺)、任一組給了但非物件、含不認得之鍵、或值型別與值域不符
+ * @throws {Error} cfg 給了而非一般物件(invalid settings: …)、含上述以外之段(打錯之段名若靜默略過,該段即維持預設而無人察覺)、任一組給了但非物件、含不認得之鍵、或值型別與值域不符
  *   (訊息含完整設定路徑與可用鍵),或 relationIndexTitle 給了而非非空字串時拋出——不可讓安裝方之設定靜默失效
  * @example
  * let s = resolveRelateSettings({ relate: { rounds: 4, reeval: { perRun: 2 } } })
@@ -316,9 +321,9 @@ const SECTIONS = Object.freeze(['ai', 'relate', 'relationIndexTitle'])
 export function resolveRelateSettings(cfg = {}) {
 
     //check
-    if (!isobj(cfg)) {
-        cfg = {}
-    }
+    //   整包給了而非一般物件即拋:視為 {} 則全部之篇數、次數上限皆退回預設
+    strictReader('resolveRelateSettings', cfg, 'settings')
+    cfg = cfg ?? {}
     checkKeys(cfg, SECTIONS, 'settings')
 
     const s = {
@@ -362,11 +367,14 @@ export const RELATE_SEAT_LABELS = seatLabelsFrom(RELATE_SEATS)
  *
  * @param {Object} settings 輸入已解析之設定(取 relate;本套件或組裝者之 resolve 產物皆可)
  * @returns {Object} 回傳 { '<設定路徑>': { use, fallback, … } }
+ * @throws {Error} 任一席位、或其所在之任一節給了而非一般物件時拋出(invalid settings.relate…: …)
  * @example
  * console.log(Object.keys(relateSeatsOf(resolveRelateSettings({}))))
  * // => [ 'relate.ai' ]
  */
 export function relateSeatsOf(settings) {
+    // 席位與其所在之各節逐節驗:給錯者若當成未給,該席位不列入啟動期檢核
+    for (const { path } of RELATE_SEATS) settingsSection('relateSeatsOf', settings, path)
     return seatsFrom(RELATE_SEATS, settings?.relate)
 }
 
@@ -381,21 +389,21 @@ export const RELATE_SEAT_KEYS = Object.freeze(['relate', 'reverse', 'rotation', 
  * @param {Object} settings 輸入已解析之設定(取 relate)
  * @param {String} key 輸入 RELATE_SEAT_KEYS 之一
  * @returns {Object|null} 回傳席位(未設且無可沿用者為 null)
- * @throws {Error} key 不在 RELATE_SEAT_KEYS 時拋出
+ * @throws {Error} key 不在 RELATE_SEAT_KEYS、或所取之席位(含其沿用者)與其所在之任一節給了而非一般物件時拋出
  * @example
  * const s = resolveRelateSettings({})
  * console.log(relateSeatOf(s, 'reverse') === s.relate.ai, relateSeatOf(s, 'reeval.second') === s.relate.ai, relateSeatOf(s, 'reeval.third'))
  * // => true true null
  */
 export function relateSeatOf(settings, key) {
-    const rl = settings?.relate || {}
+    const seatAt = (at) => settingsSection('relateSeatOf', settings, at) ?? null
     switch (key) {
-    case 'relate': return rl.ai || null
+    case 'relate': return seatAt('relate.ai')
     case 'reverse':
-    case 'rotation': return rl.reverse?.ai || rl.ai || null
-    case 'reeval.first': return rl.reeval?.ai?.first || rl.ai || null
-    case 'reeval.second': return rl.reeval?.ai?.second || relateSeatOf(settings, 'reeval.first')
-    case 'reeval.third': return rl.reeval?.ai?.third || null
+    case 'rotation': return seatAt('relate.reverse.ai') ?? seatAt('relate.ai')
+    case 'reeval.first': return seatAt('relate.reeval.ai.first') ?? seatAt('relate.ai')
+    case 'reeval.second': return seatAt('relate.reeval.ai.second') ?? relateSeatOf(settings, 'reeval.first')
+    case 'reeval.third': return seatAt('relate.reeval.ai.third')
     default: throw new Error(`relateSeatOf 之 key 須為 ${RELATE_SEAT_KEYS.join('、')} 之一，收到：${String(key)}`)
     }
 }
@@ -407,10 +415,10 @@ export const RELATE_SEGMENTS = Object.freeze(['forward', 'reverse', 'rotation'])
  * 單一呼叫點之段實際使用之席位之「設定路徑」(產出鏈 produced.seat 之值;與 relateSeatOf 同一條沿用規則——席位本身由 relateSeatOf 取):
  *   forward ＝ 'relate.ai';reverse、rotation ＝ relate.reverse.ai 已設者為 'relate.reverse.ai',未設即沿用而為 'relate.ai'
  *
- * @param {Object} settings 輸入已解析之設定(取 relate;未給或非物件視為全未設)
+ * @param {Object} settings 輸入已解析之設定(取 relate;未給視為全未設)
  * @param {String} segment 輸入 RELATE_SEGMENTS 之一
  * @returns {String} 回傳設定路徑
- * @throws {Error} segment 不在 RELATE_SEGMENTS 時拋出(必須參數,訊息不回顯輸入值)
+ * @throws {Error} segment 不在 RELATE_SEGMENTS 時拋出(必須參數,訊息不回顯輸入值);settings、relate 段、reverse 節、或該段所用之席位給了而非一般物件時拋出
  * @example
  * const s = resolveRelateSettings({ relate: { reverse: { ai: { use: 'x:a' } } } })
  * console.log(relateSeatPathOf(s, 'forward'), relateSeatPathOf(s, 'reverse'), relateSeatPathOf(s, 'rotation'), relateSeatPathOf(resolveRelateSettings({}), 'reverse'))
@@ -418,8 +426,10 @@ export const RELATE_SEGMENTS = Object.freeze(['forward', 'reverse', 'rotation'])
  */
 export function relateSeatPathOf(settings, segment) {
     if (!RELATE_SEGMENTS.includes(segment)) throw new Error(`invalid segment: must be one of ${RELATE_SEGMENTS.map((x) => `'${x}'`).join(', ')}`)
-    if (segment === 'forward') return 'relate.ai'
-    return settings?.relate?.reverse?.ai ? 'relate.reverse.ai' : 'relate.ai'
+    const isSet = (at) => !!settingsSection('relateSeatPathOf', settings, at)
+    if (segment !== 'forward' && isSet('relate.reverse.ai')) return 'relate.reverse.ai'
+    isSet('relate.ai') // 給錯之席位於此拋,不以其路徑記入產出鏈
+    return 'relate.ai'
 }
 
 

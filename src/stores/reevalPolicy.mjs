@@ -16,6 +16,7 @@
 
 import isarr from 'wsemi/src/isarr.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
+import iseint from 'wsemi/src/iseint.mjs'
 import { cmp } from '../core/capturePackage.mjs'
 import { edgeTimeOf } from './edgeStore.mjs'
 import { decidePanel } from '../core/summarizePackage.mjs'
@@ -133,9 +134,10 @@ export function reviewEdgesOf(note, o = {}) {
  * 分頁:衝突在前 → 邊時刻新到舊 → 鄰居 id;每頁 size 條
  *
  * @param {Array} items 輸入 reviewEdgesOf 之 edges
- * @param {Integer} size 輸入每頁條數(正整數)
+ * @param {Integer} [size=10] 輸入每頁條數(正整數)
  * @param {String} conflictType 輸入衝突型之名
  * @returns {Array} 回傳頁陣列(每頁為 items 之子陣列)
+ * @throws {Error} size 給了而非正整數時拋出
  * @example
  * const items = [
  *     { edge: { id: 'e1', type: '甲', createdAt: 'T1' }, nb: 'a' },
@@ -146,9 +148,12 @@ export function reviewEdgesOf(note, o = {}) {
  * // => [ 'bc', 'a' ]
  */
 export function pagesOf(items, size, conflictType) {
+    const n = Number(size ?? 10)
+    if (!iseint(size ?? 10, { use: 'count', min: 1 })) {
+        throw new Error('invalid size: must be a positive integer')
+    }
     const at = (x) => edgeTimeOf(x.edge)
     const sorted = [...(isarr(items) ? items : [])].sort((a, b) => Number(b.edge.type === conflictType) - Number(a.edge.type === conflictType) || cmp(at(b), at(a)) || cmp(a.nb, b.nb))
-    const n = Number.isInteger(size) && size > 0 ? size : 10
     const pages = []
     for (let i = 0; i < sorted.length; i += n) pages.push(sorted.slice(i, i + n))
     return pages

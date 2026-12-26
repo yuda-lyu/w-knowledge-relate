@@ -43,8 +43,9 @@
 import isobj from 'wsemi/src/isobj.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import { oneline, cutAtChar, reserveOf, reserveMsOf, reservedAiCallOf, captureCallMsOf, STATUS, putHold, resolveHold, listHolds, pipelineDueOf } from '../core/capturePackage.mjs'
-import { RELATE_DEFAULT, relateFeatureProblems } from '../core/relateSettings.mjs'
-import { panelSeats, PANEL_WHY_LABELS } from '../core/summarizePackage.mjs'
+import { relateFeatureProblems, relateSeatsOf } from '../core/relateSettings.mjs'
+import { relateRangeOf } from '../core/relateOptions.mjs'
+import { panelSeats, PANEL_WHY_LABELS, settingsSection } from '../core/summarizePackage.mjs'
 import { recordCheck } from '../core/stores/checks.mjs'
 import { makeEdge } from '../stores/edgeStore.mjs'
 import { rewriteEdge } from '../stores/edgeRewrite.mjs'
@@ -70,6 +71,7 @@ const ACTION_WORD = { reason: '理由改寫', retype: '改型', upgrade: '升為
  *
  * @param {Object} o 輸入 { ctx, rt(relateStage 之 rt), domain, settings, ai, log, opt }
  * @returns {Promise<Object|null>} 回傳 { det, aiCalls, removed(撤出／隔離者), rs4Deferred(升為衝突交衝突核對者) } 或 null(停用)
+ * @throws {Error} opt 或設定之開關、配額、頁大小、次數上限給了而無效、或 opt 含不認得之鍵時拋出(停用時亦驗);已啟用而席位、保留時間給了而無效、或缺集合、席位或 domain 成員時拋出——皆先於任何讀寫
  * @example
  * let dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rel-'))
  * let mem = (rows) => {
@@ -107,20 +109,23 @@ const ACTION_WORD = { reason: '理由改寫', retype: '改型', upgrade: '升為
  * // => null
  */
 export async function runEdgeReviewSegment(o) {
-    const { ctx, rt, domain, settings, ai, log, opt = {} } = o
-    const cfg = settings.relate.standards.edgeReview
-    const D = RELATE_DEFAULT.standards.edgeReview
-    if ((opt.edgeReview ?? cfg.enabled) !== true) return null
+    const { ctx, rt, domain, settings, ai, log } = o
+    const opt = o.opt ?? {}
+    // 開關、配額、頁大小與次數上限之生效值:給了而無效即拋,先於任何讀寫(core/relateOptions;停用時亦驗)
+    const { edgeReview: enabled, edgeReviewPerRun: perRun, edgeReviewPageSize: pageSize, edgeReviewMaxTries: maxTries } =
+        relateRangeOf('runEdgeReviewSegment', ['edgeReview', 'edgeReviewPerRun', 'edgeReviewPageSize', 'edgeReviewMaxTries'], opt, settings)
+    if (!enabled) return null
+    // 席位(給了而非物件即拋,不得當成未設)與保留時間:於任何讀寫之前驗完(給錯者不得等到待判已改寫才拋)
+    relateSeatsOf(settings)
+    const keepMs = reserveMsOf(opt.reserveMs ?? ctx.deps.reserveMs, '既有邊覆核段之 reserveMs')(ctx)
+    const finishBy = settingsSection('runEdgeReviewSegment', settings, 'relate.standards.edgeReview')?.deadline
     const { stores, clock } = ctx.deps
     const nowIso = () => clock.iso8()
     const stateDir = ctx.deps.dirs.state
-    const perRun = opt.edgeReviewPerRun ?? cfg.perRun ?? D.perRun
-    const pageSize = cfg.pageSize ?? D.pageSize
-    const maxTries = cfg.maxTries ?? D.maxTries
-    const seats = settings.relate.standards.ai || {}
+    const seats = settingsSection('runEdgeReviewSegment', settings, 'relate.standards.ai') ?? {}
     const det = { rs6Holds: 0, rs6SourceResolved: 0, rs6Stock: 0, rs6Checked: 0, rs6Kept: 0, rs6ReasonFixed: 0, rs6StdFixed: 0, rs6Retyped: 0, rs6Upgraded: 0, rs6Retired: 0, rs6StdRetired: 0, rs6TypeSplit: 0, rs6Undetermined: 0, rs6Quarantined: 0, rs6Retry: 0, rs6StdRejected: 0, rs6Stale: 0, rs6Third: 0, rs6Deferred: false, rs6Aborted: false, rs6Stopped: false, rs6MdMissing: 0, rs6Pending: 0, rs6Done: 0, rs6Total: 0, edgesChanged: 0, conflicts: 0, conflictTouchExtracted: 0 }
     // 完成期限(檔頭【進度與完成期限】):給了才帶出,外部巡檢據以判趕不上／逾期
-    if (isestr(cfg.deadline)) det.rs6Deadline = cfg.deadline
+    if (isestr(finishBy)) det.rs6Deadline = finishBy
     const out = { det, aiCalls: 0, removed: 0, rs4Deferred: 0 }
     if (!stores.holds || !stores.checks) throw new Error('既有邊覆核(relate.standards.edgeReview.enabled)需要 holds 與 checks 集合')
     // 席位與 domain 成員:功能表之單一判定(與執行期件之啟動期檢核同一字樣;本段之開關可由選項覆寫)
@@ -229,7 +234,7 @@ export async function runEdgeReviewSegment(o) {
     // 段之開工門檻＝三席首家逾時之最大值;第三席之逐次進門門檻＝該席首家之逾時(stages/relateAiCall 檔頭【逐次進門門檻】;與衝突核對同一規則)
     const firstMs = captureCallMsOf(settings, [seats.first, seats.second, seats.third])
     const thirdMs = captureCallMsOf(settings, seats.third)
-    const sub = reserveOf(ctx, reserveMsOf(opt.reserveMs ?? ctx.deps.reserveMs, '既有邊覆核段之 reserveMs')(ctx))
+    const sub = reserveOf(ctx, keepMs)
     if (!sub.canStart(firstMs)) {
         det.rs6Deferred = true
         log.info(`既有邊覆核：扣保留時間後剩餘時間不足一次呼叫（${Math.round(firstMs / 1000)}s），本輪延後`)

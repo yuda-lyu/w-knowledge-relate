@@ -3,7 +3,7 @@
 // 規則(出自 logContract 檔頭):
 //   ①RELATE_LOG_KNOWN 之每一條,與 RELATE_LOG_MUST_SEE 中本套件專屬、批次 AI 機制與「本機網路不通」之每一條,皆須在本套件之實際日誌
 //     (WARN／ERROR 行)出現(核心件之其餘必看字樣由抓取套件驗證,本檔只驗其命中);本套件所發之記錄恰一行;已知字樣命中之行除非另含必看字樣,否則不列;
-//     必看字樣為純文字、行內含已知字樣亦須見;「關聯投影：N 篇 md 讀不到」歸已知(有 report 鍵之專屬判準;重評開啟須 holds 集合,「未開 holds」已無發出者)
+//     必看字樣為純文字、行內含已知字樣亦須見;「關聯投影：N 篇 md 讀不到」「…之 md 於讀取後被改動」「…之 md 寫檔失敗」歸已知(各有 report 鍵之專屬判準;重評開啟須 holds 集合,「未開 holds」已無發出者)
 //   ②不收無發出者之字樣(關聯之批次不給套用前覆核,故不收批次機制之覆核字樣〔AI_BATCH_REVIEW_LOG_KNOWN〕、不列「套用前覆核中止」);
 //     字樣為關聯專屬者、摘要套件批次機制之 AI_BATCH_* 與抓取套件核心件之 CORE_LOG_* 之聯集
 //   ③RELATE_LOG_PARSE 之正則解析實際日誌檔之段落完成行,所得數字＝該輪 report 之 detail／stats
@@ -119,6 +119,62 @@ describe('unit-relate-log-contract', function() {
         })
         // 投影之 md 讀不到(留帳、下輪補投)
         await scenario('projectMdMissing', { cfg: { aiAdapter: pairAi() }, notes: two, prepare: async (flow, dir, [a]) => fs.rmSync(a.file) })
+        // 投影之 md 於讀取後、寫入前被改動(留帳、下次補投):投影甲篇時讀乙篇之標題,此時甲篇之 md 已讀而未寫
+        let edited = ''
+        const touchOnRead = (n) => Object.defineProperty(n, 'title', {
+            enumerable: true,
+            get: () => {
+                if (edited) fs.appendFileSync(edited, '\n使用者另加一行')
+                edited = ''
+                return '視差誤差之修正'
+            },
+        })
+        const editDuring = defineMw({
+            name: 'editDuring',
+            handle: async (msg, ctx, next) => {
+                const { notes } = ctx.deps.stores
+                const real = notes.select
+                notes.select = async (...a) => (await real.apply(notes, a)).map((n) => (n.title === '視差誤差之修正' ? touchOnRead({ ...n }) : n))
+                try {
+                    return await next(msg)
+                }
+                finally {
+                    notes.select = real
+                }
+            },
+        })
+        await scenario('projectMdChanged', {
+            cfg: { aiAdapter: pairAi(), stageOpts: { project: { tap: { project: { before: [editDuring] } } } } },
+            notes: two,
+            prepare: async (flow, dir, [a]) => {
+                edited = a.file
+            },
+        })
+        // 投影之 md 正被他程式開著(改名得 EPERM):留帳、下次補投
+        let opened = ''
+        const openDuring = defineMw({
+            name: 'openDuring',
+            handle: async (msg, ctx, next) => {
+                const real = fs.renameSync
+                fs.renameSync = (from, to) => {
+                    if (path.resolve(String(to)) === path.resolve(opened)) throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' })
+                    return real(from, to)
+                }
+                try {
+                    return await next(msg)
+                }
+                finally {
+                    fs.renameSync = real
+                }
+            },
+        })
+        await scenario('projectWriteFailed', {
+            cfg: { aiAdapter: pairAi(), stageOpts: { project: { tap: { project: { before: [openDuring] } } } } },
+            notes: two,
+            prepare: async (flow, dir, [a]) => {
+                opened = a.file
+            },
+        })
         // ── 必看字樣 ──
         // 逐項鏈異常(動作鏈之環拋錯)
         const boom = defineMw({ name: 'boom', handle: async () => {
@@ -143,6 +199,8 @@ describe('unit-relate-log-contract', function() {
                 fs.writeFileSync(path.join(st, LEDGER_FILES.dirty), '{ 壞掉之帳', 'utf8')
             },
         })
+        // 投影之 md 屬性區塊讀不到(該篇未寫、留帳;須由使用者修正)
+        await scenario('projectFrontMissing', { cfg: { aiAdapter: pairAi() }, notes: two, prepare: async (flow, dir, [a]) => fs.writeFileSync(a.file, fs.readFileSync(a.file, 'utf8').replace(/^---\n[\s\S]*?\n---\n/, ''), 'utf8') })
         // 投影手改另存(記錄之 projHash 與 md 現況不符)
         await scenario('manual', { cfg: { aiAdapter: pairAi() }, notes: (dir) => notesOf(dir, [['a', '恆星視差之量測', { projHash: '上次投影之雜湊' }], ['b', '視差誤差之修正']]) })
         // 型別不在現行清單
@@ -218,13 +276,13 @@ describe('unit-relate-log-contract', function() {
     // ══════════════════════════ 字樣 ══════════════════════════
     describe('已知與必看字樣', function() {
 
-        it('字樣之全集(外部巡檢之判讀對象;改動須同步巡檢):關聯專屬者＋摘要套件批次機制之 AI_BATCH_*(不含套用前覆核)＋抓取套件核心件之 CORE_LOG_* 之聯集——已知 10 條、必看 15 條;皆為可編譯之正則、必看為純文字;皆凍結、不重複(重評開啟須 holds 集合,「未開 holds」之字樣已無發出者)', () => {
+        it('字樣之全集(外部巡檢之判讀對象;改動須同步巡檢):關聯專屬者＋摘要套件批次機制之 AI_BATCH_*(不含套用前覆核)＋抓取套件核心件之 CORE_LOG_* 之聯集——已知 12 條、必看 16 條;皆為可編譯之正則、必看為純文字;皆凍結、不重複(重評開啟須 holds 集合,「未開 holds」之字樣已無發出者)', () => {
             assert.deepEqual([...RELATE_LOG_KNOWN], [
-                '次未評完（尚有 \\d+ 條未判），已登錄待判（RS5）', '關聯投影：\\d+ 篇 md 讀不到',
+                '次未評完（尚有 \\d+ 條未判），已登錄待判（RS5）', '關聯投影：\\d+ 篇 md 讀不到', '關聯投影：\\d+ 篇之 md 於讀取後被改動', '關聯投影：\\d+ 篇之 md 寫檔失敗',
                 ...AI_BATCH_LOG_KNOWN, ...CORE_LOG_KNOWN,
             ])
-            assert.deepEqual([...RELATE_LOG_MUST_SEE], ['逐項鏈異常', '關聯邊庫世代不符', '關聯懸空邊', '關聯帳檔損壞', '關聯投影手改另存', '關聯型別不在現行清單', '關聯重評守門', '關聯刪除或還原未完成', ...AI_BATCH_LOG_MUST_SEE, ...CORE_LOG_MUST_SEE])
-            assert.deepEqual([RELATE_LOG_KNOWN.length, RELATE_LOG_MUST_SEE.length, new Set(RELATE_LOG_KNOWN).size, new Set(RELATE_LOG_MUST_SEE).size], [10, 15, 10, 15])
+            assert.deepEqual([...RELATE_LOG_MUST_SEE], ['逐項鏈異常', '關聯邊庫世代不符', '關聯懸空邊', '關聯帳檔損壞', '關聯投影手改另存', '關聯型別不在現行清單', '篇之 md 屬性區塊讀不到或不完整', '關聯重評守門', '關聯刪除或還原未完成', ...AI_BATCH_LOG_MUST_SEE, ...CORE_LOG_MUST_SEE])
+            assert.deepEqual([RELATE_LOG_KNOWN.length, RELATE_LOG_MUST_SEE.length, new Set(RELATE_LOG_KNOWN).size, new Set(RELATE_LOG_MUST_SEE).size], [12, 16, 12, 16])
             for (const p of [...RELATE_LOG_KNOWN, ...RELATE_LOG_MUST_SEE]) assert.doesNotThrow(() => new RegExp(p), p)
             for (const p of RELATE_LOG_MUST_SEE) assert.ok(!/[\\^$.*+?()[\]{}|]/.test(p), `必看字樣不含正則語法:${p}`)
             for (const re of Object.values(RELATE_LOG_PARSE)) assert.ok(re instanceof RegExp)
@@ -241,7 +299,7 @@ describe('unit-relate-log-contract', function() {
         it('①必看字樣:本套件專屬、批次 AI 機制與「本機網路不通」之每一條皆命中實際日誌之 WARN／ERROR 行(核心件之其餘字樣由抓取套件驗證);行首為已知字樣者(批次 AI 失敗＋本機網路不通、批次異常＋落帳失敗)仍須見', () => {
             const lines = alertLines()
             const own = RELATE_LOG_MUST_SEE.filter((p) => !CORE_LOG_MUST_SEE.includes(p) || p === '本機網路不通')
-            assert.equal(own.length, 10, `受驗之字樣:${own.join('、')}`)
+            assert.equal(own.length, 11, `受驗之字樣:${own.join('、')}`)
             const miss = own.filter((p) => !lines.some((l) => l.includes(p)))
             assert.deepEqual(miss, [], `未在實際日誌出現之必看字樣:\n${lines.join('\n')}`)
             const net = lines.find((l) => l.includes('本機網路不通'))
@@ -277,7 +335,7 @@ describe('unit-relate-log-contract', function() {
             for (const l of fails) assert.match(l, /\] WARN +關聯：逐項鏈異常\[[^\]]+-[0-9a-f]{8}\]：.*寫入層壞了 at persist \(store\.mjs:1\) ERROR 這不是一筆記錄$/)
         })
 
-        it('實際日誌之代表行逐字:批次失敗、批次例外、時間預算守門、略過本輪、調度層事件、重評逾次、投影讀不到、鏈異常、世代不符、懸空、帳檔損壞、手改另存、型別清單外、重評守門、刪除或還原未完成、落帳失敗', () => {
+        it('實際日誌之代表行逐字:批次失敗、批次例外、時間預算守門、略過本輪、調度層事件、重評逾次、投影讀不到與兩類略過、鏈異常、世代不符、懸空、帳檔損壞、手改另存、型別清單外、重評守門、刪除或還原未完成、落帳失敗', () => {
             const has = (name, re) => assert.ok(runs[name].lines.some((l) => re.test(l)), `${name}:\n${runs[name].lines.join('\n')}`)
             has('batchFail', /^WARN 批次 AI 失敗（stub 失敗，試 1 次）→ $/)
             has('batchThrow', /^WARN 批次異常：opt\.prompts\.relate 須回傳非空字串$/)
@@ -287,6 +345,9 @@ describe('unit-relate-log-contract', function() {
             has('pool', /^WARN 供應商額度：oc:opencode\/mimo-v2\.6-flash-free 自 /)
             has('reevalGaveUp', /^WARN 關聯重評：恆星視差之量測-[0-9a-f]{8} 逾 3 次未評完（尚有 1 條未判），已登錄待判（RS5）$/)
             has('projectMdMissing', /^WARN 關聯投影：1 篇 md 讀不到（例 恆星視差之量測-[0-9a-f]{8}），留待下輪補投$/)
+            has('projectMdChanged', /^WARN 關聯投影：1 篇之 md 於讀取後被改動，未寫入（例 恆星視差之量測-[0-9a-f]{8}），留待下次投影$/)
+            has('projectWriteFailed', /^WARN 關聯投影：1 篇之 md 寫檔失敗，維持原內容（例 恆星視差之量測-[0-9a-f]{8}：.*EPERM.*），留待下次投影$/)
+            has('projectFrontMissing', /^WARN 關聯投影：1 篇之 md 屬性區塊讀不到或不完整，未寫入（例 恆星視差之量測-[0-9a-f]{8}：.+）——修正檔首之屬性區塊後，下次投影即補$/)
             has('chainFail', /^WARN 關聯：逐項鏈異常\[恆星視差之量測-[0-9a-f]{8}\]：.*寫入層壞了/)
             has('netDown', /^WARN 批次 AI 失敗（本機網路不通（不計此次之失敗）：/)
             has('genMismatch', /^ERROR 關聯邊庫世代不符：1 條邊之 id 不是無序對雜湊（sha1\(min\|max\)）——本輪關聯段與投影不寫入；/)
@@ -377,6 +438,8 @@ describe('unit-relate-log-contract', function() {
             assert.equal(all.rs6Deadline, '2027-12-31')
             const pj = subReport(runs.projectMdMissing.reps[0], '關聯', 'project').detail
             for (const k of ['failed', 'backlog', 'manual']) assert.ok(k in pj, `project.${k}`)
+            const skips = ['projectMdChanged', 'projectFrontMissing', 'projectWriteFailed'].map((k) => subReport(runs[k].reps[0], '關聯', 'project'))
+            assert.deepEqual(skips.map((r) => [r.detail.mdChanged, r.detail.frontMissing, r.detail.writeFailed, r.detail.projected, r.detail.backlog, r.stats.fail]), [[1, undefined, undefined, 1, 1, 1], [undefined, 1, undefined, 1, 1, 1], [undefined, undefined, 1, 1, 1, 1]], '三類略過:計數、留帳、計入 fail')
             assert.deepEqual(subReport(runs.genMismatch.reps[0], '關聯', 'project').detail, { blocked: true }, '世代不符:投影略過')
         })
     })
@@ -387,12 +450,12 @@ describe('unit-relate-log-contract', function() {
         it('巡檢之判準(列出＝非已知或為必看):常態之失敗、守門與 I11 之兩句不列;行首為已知字樣而含必看字樣者(斷網之批次失敗、批次例外之落帳失敗)、邊庫完整性與手改、鏈異常、重評守門仍列', () => {
             const visible = (l) => !KNOWN.test(l) || MUST_SEE.test(l)
             const pick = (name, re) => runs[name].lines.find((l) => re.test(l))
-            for (const [name, re] of [['batchFail', /^WARN 批次 AI 失敗（stub/], ['budget', /逾時間預算/], ['health', /供應商健康/], ['reevalGaveUp', /次未評完/], ['projectMdMissing', /^WARN 關聯投影：1 篇 md 讀不到/]]) {
+            for (const [name, re] of [['batchFail', /^WARN 批次 AI 失敗（stub/], ['budget', /逾時間預算/], ['health', /供應商健康/], ['reevalGaveUp', /次未評完/], ['projectMdMissing', /^WARN 關聯投影：1 篇 md 讀不到/], ['projectMdChanged', /^WARN 關聯投影：1 篇之 md 於讀取後被改動/], ['projectWriteFailed', /^WARN 關聯投影：1 篇之 md 寫檔失敗/]]) {
                 const l = pick(name, re)
                 assert.ok(l, `${name}:${runs[name].lines.join('\n')}`)
                 assert.equal(visible(l), false, `常態不列:${l}`)
             }
-            for (const [name, re] of [['writeFail', /^WARN 批次異常之落帳失敗/], ['netDown', /本機網路不通/], ['chainFail', /逐項鏈異常/], ['genMismatch', /關聯邊庫世代不符/], ['dangling', /關聯懸空邊/], ['ledgerCorrupt', /關聯帳檔損壞/], ['manual', /關聯投影手改另存/], ['typeOffList', /關聯型別不在現行清單/], ['reevalGuard', /關聯重評守門/], ['halfState', /關聯刪除或還原未完成/]]) {
+            for (const [name, re] of [['writeFail', /^WARN 批次異常之落帳失敗/], ['netDown', /本機網路不通/], ['chainFail', /逐項鏈異常/], ['genMismatch', /關聯邊庫世代不符/], ['dangling', /關聯懸空邊/], ['ledgerCorrupt', /關聯帳檔損壞/], ['manual', /關聯投影手改另存/], ['projectFrontMissing', /屬性區塊讀不到或不完整/], ['typeOffList', /關聯型別不在現行清單/], ['reevalGuard', /關聯重評守門/], ['halfState', /關聯刪除或還原未完成/]]) {
                 const l = pick(name, re)
                 assert.ok(l, name)
                 assert.equal(visible(l), true, `須見:${l}`)

@@ -12,6 +12,7 @@
 
 import { reserveOf, reserveMsOf, reservedAiCallOf, captureCallMsOf } from '../core/capturePackage.mjs'
 import { runAiBatchStage } from '../core/summarizePackage.mjs'
+import { relateRangeOf } from '../core/relateOptions.mjs'
 import { makeSlugResolver } from '../stores/candidates.mjs'
 
 /**
@@ -24,7 +25,7 @@ import { makeSlugResolver } from '../stores/candidates.mjs'
  *   applyVia:(data, onChainFail)=>Promise(建訊息走逐項鏈) }
  * @returns {Object} 回傳 { run }——run({ items:[{ note, candidates:Array, data?:Object(併入訊息之欄位;逐項鏈之固定欄 note／_aiItem／_resolver／_candidates／_segment／_provider
  *   不可被覆寫) }], bump:(note)=>Promise|void, deferredNote?:()=>String(延後訊息之附註) }) → Promise<{ deferred:Boolean, ran:runAiBatchStage 之結果|null }>
- * @throws {Error} reserveMs 不合時於 reserveMsOf 拋出
+ * @throws {Error} reserveMs 不合時於 reserveMsOf 拋出;opt 或設定之每批目標數、併發給了而無效時拋出(invalid …)
  * @example
  * let settings = resolveRelateSettings({ ai: { parallel: 1 }, relate: { ai: { use: 'stub:a' } } })
  * let notes = [{ id: 'old', title: '舊筆記', category: 'c', summary: 'old 之重點', concepts: ['p'] }, { id: 'new', title: '新筆記', category: 'c', summary: 'new 之重點', concepts: ['p'] }]
@@ -55,8 +56,10 @@ import { makeSlugResolver } from '../stores/candidates.mjs'
  */
 export function createRelateQueueRunner(o) {
     const { ctx, settings, opt, domain, log, seat, segment, label, reserveLabel, call, validOf, applyVia } = o
+    // 每批目標數與併發之生效值:給了而無效即拋(core/relateOptions)
+    const { batchSize, parallel } = relateRangeOf('createRelateQueueRunner', ['batchSize', 'parallel'], opt, settings)
     const firstMs = captureCallMsOf(settings, seat)
-    const sub = reserveOf(ctx, reserveMsOf(opt.reserveMs ?? ctx.deps.reserveMs, reserveLabel)(ctx))
+    const sub = reserveOf(ctx, reserveMsOf(opt?.reserveMs ?? ctx.deps.reserveMs, reserveLabel)(ctx))
     const run = async ({ items, bump, deferredNote }) => {
         if (!items.length) return { deferred: false, ran: null }
         if (!sub.canStart(firstMs)) {
@@ -67,8 +70,6 @@ export function createRelateQueueRunner(o) {
         const queue = items.map((x) => x.note)
         const perBatch = new Map()
         const isValid = validOf(perBatch)
-        const batchSize = opt.batchSize ?? settings.relate.notesPerCall
-        const parallel = opt.parallel ?? settings.ai.parallel
         const askSeg = reservedAiCallOf(call, sub, { firstMs })
         const callSeg = (p, c) => askSeg(p, c, { spec: seat, seat: 'proposer', segment })
         const ran = await runAiBatchStage({

@@ -15,10 +15,10 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { recLog, memStore, genClockTZ, msgOf, withCheck, removeRoots } from './tools/captureForTest.mjs'
-import { bagCtx } from './tools/summarizeForTest.mjs'
+import { bagCtx, writeMd } from './tools/summarizeForTest.mjs'
 import { tmpRoot } from './tools/relateTestKit.mjs'
 import { defineMw, stdReport } from '../src/core/capturePackage.mjs'
-import { writeMd, readMd } from '../src/core/summarizePackage.mjs'
+import { readMd } from '../src/core/summarizePackage.mjs'
 import { resolveRelateSettings } from '../src/core/relateSettings.mjs'
 import { createRelateDomain } from '../src/domain/relateDomain.mjs'
 import { makeEdge } from '../src/stores/edgeStore.mjs'
@@ -95,15 +95,17 @@ describe('unit-relate-object', function() {
         assert.match(msgOf(() => createRelateObject({ relate: { reevalTap: { __y: { after: [] } } } })), /鏈\[relate\.reeval\] 無錨點「__y」/, '平鋪或 opt.relate 之 reevalTap 亦於建構期驗')
     })
 
-    it('opt.reeval 之形狀:非物件或含 tap／chain 以外之鍵即拋;null／undefined＝未給;整條置換只能給一處;opt.stages 整組置換時不讀', () => {
-        assert.equal(msgOf(() => createRelateObject({ reeval: 'x' })), 'createRelateObject 之 opt.reeval 須為物件 { tap, chain }')
-        assert.equal(msgOf(() => createRelateObject({ reeval: [] })), 'createRelateObject 之 opt.reeval 須為物件 { tap, chain }')
+    it('opt.reeval 之形狀:非物件或含 tap／chain 以外之鍵即拋;null／undefined＝未給;整條置換只能給一處;opt.stages 整組置換時不起作用,仍照驗', () => {
+        assert.equal(msgOf(() => createRelateObject({ reeval: 'x' })), 'invalid opt.reeval: must be a readable object')
+        assert.equal(msgOf(() => createRelateObject({ reeval: [] })), 'invalid opt.reeval: must be a readable object')
         assert.equal(msgOf(() => createRelateObject({ reeval: { tap: {}, perRun: 2 } })), 'createRelateObject 之 opt.reeval 含不認得之鍵：perRun（可用：tap、chain）')
         assert.doesNotThrow(() => createRelateObject({ reeval: null }))
         assert.doesNotThrow(() => createRelateObject({ reeval: undefined }))
         assert.doesNotThrow(() => createRelateObject({ reeval: {} }))
         assert.equal(msgOf(() => createRelateObject({ reeval: { chain: [] }, relate: { reevalChain: [] } })), 'createRelateObject 之重評鏈整條置換(reevalChain、opt.relate.reevalChain、opt.reeval.chain)只能給一處')
-        assert.doesNotThrow(() => createRelateObject({ stages: [], reeval: 'x' }), 'opt.stages 整組置換:內建子階段不建,opt.reeval 不讀')
+        const stages = [{ name: 'own', run: async () => ({}) }]
+        assert.doesNotThrow(() => createRelateObject({ stages, reeval: {} }))
+        assert.equal(msgOf(() => createRelateObject({ stages, reeval: 'x' })), 'invalid opt.reeval: must be a readable object', 'opt.stages 整組置換:其餘選項不起作用,打錯者仍拋')
     })
 
     it('插件經 opt.reeval.tap 掛於 verdict／agree／apply／markReviewed 四錨點,重評時依序送達(各錨點之產物可見);平鋪之 reevalTap 與 opt.relate.reevalTap 一併合併生效', async () => {
@@ -160,11 +162,12 @@ describe('unit-relate-object', function() {
             assert.deepEqual([o.name, o.onError, typeof o.run], ['關聯', 'continue', 'function'])
         })
 
-        it('opt 非物件(null/字串/數字/陣列)→ 視為{},回傳零參數之預設階段物件(不拋錯);階段契約欄位可覆寫(name/onError/when/timeoutMs/always),未給者不出現', () => {
-            for (const bogus of [null, 'bogus', 42, [1, 2]]) {
-                const o = createRelateObject(bogus)
-                assert.deepEqual([o.name, o.onError], ['關聯', 'continue'], JSON.stringify(bogus))
+        it('opt 未給(undefined、null)→ 視為{},回傳零參數之預設階段物件;給了而非一般物件(字串/數字/陣列)即拋;階段契約欄位可覆寫(name/onError/when/timeoutMs/always),未給者不出現', () => {
+            for (const none of [undefined, null]) {
+                const o = createRelateObject(none)
+                assert.deepEqual([o.name, o.onError], ['關聯', 'continue'], String(none))
             }
+            for (const bogus of ['bogus', 42, [1, 2]]) assert.equal(msgOf(() => createRelateObject(bogus)), 'invalid opt: must be a readable object', JSON.stringify(bogus))
             const o = createRelateObject({ name: 'relate2', onError: 'abort', timeoutMs: 5000, when: () => false, always: true })
             assert.deepEqual([o.name, o.onError, o.timeoutMs, typeof o.when, o.always], ['relate2', 'abort', 5000, 'function', true])
             const bare = createRelateObject()
@@ -313,6 +316,12 @@ describe('unit-relate-object', function() {
             for (const [[sub, d]] of cases) Object.assign(all[sub].detail, d)
             Object.assign(all.relate.detail, { reevalPages: 1 })
             assert.equal(relateSummaryOf(all), '處理 3、關聯 2 條、衝突 1 組（AI 2 次）｜重判 1 篇｜反向 2 篇 3 條｜刪除 4 條｜投影失敗 5｜重評 2 篇（改型 1、撤銷 1、候選 3）｜標準修正 1、未達標準 2 條｜型別改名 3 條｜衝突核對 6 條（成立 1、改理由 1、非衝突 2、無關聯 1、理由修不了而撤出 0、判不了 1）｜輪巡 2 篇（新邊 1；用盡 4／9 篇）｜既有邊覆核 8 條（成立 1、改理由 1、改型 1、升為衝突 1、無關聯 1、理由修不了而撤出 1、型別判不了 1、判不了 1；進度 8／20）')
+            // 投影未寫之三類(寫入失敗、屬性區塊讀不到、讀取後被改動)合計為一數
+            for (const [d, n] of [[{ frontMissing: 1 }, 1], [{ mdChanged: 2 }, 2], [{ failed: 1, frontMissing: 2, mdChanged: 4 }, 7]]) {
+                const reps = JSON.parse(JSON.stringify(zero))
+                Object.assign(reps.project.detail, d)
+                assert.equal(relateSummaryOf(reps), `處理 3、關聯 2 條、衝突 1 組（AI 2 次）｜投影失敗 ${n}`, JSON.stringify(d))
+            }
             // 缺投影子階段(自組時)不附其段
             assert.equal(relateSummaryOf({ relate: zero.relate }), '處理 3、關聯 2 條、衝突 1 組（AI 2 次）')
         })

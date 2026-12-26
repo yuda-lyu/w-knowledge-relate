@@ -19,8 +19,7 @@ import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { memStore, genClockTZ, silentLog, FIXED_CLOCK, removeRoots, STOCK_LEDGER_FILE } from './tools/captureForTest.mjs'
 import { PKG_ROOT, tmpRoot } from './tools/relateTestKit.mjs'
-import { createNoteRestoreGate, resolveSummarizeVocab } from './tools/summarizeForTest.mjs'
-import { writeMd } from '../src/core/summarizePackage.mjs'
+import { createNoteRestoreGate, resolveSummarizeVocab, writeMd } from './tools/summarizeForTest.mjs'
 import { holdKey } from '../src/core/capturePackage.mjs'
 import { resolveRelateSettings } from '../src/core/relateSettings.mjs'
 import { createKnowledgeRelate } from '../src/createKnowledgeRelate.mjs'
@@ -122,11 +121,12 @@ describe('unit-relate-time-params', function() {
             assert.equal(fs.existsSync(`${e.dir}/state`), false, '狀態資料夾未建(帳未寫)')
         })
 
-        it('opt.at 未給而 deps.clock.iso8() 不帶時差 → 拋 invalid deps.clock.iso8(),任何資料不改寫', async () => {
+        it('opt.at 未給而 deps.clock.iso8() 不帶時差 → 預演與套用皆拋 invalid deps.clock.iso8(),任何資料不改寫', async () => {
             for (const iso of ['2026-10-08T04:00:00', '2026-10-08', 'T1']) {
                 const e = stockEnv(clockOf(iso))
-                const plan = await planEdgeStockFix(e.deps, {})
+                const plan = await planEdgeStockFix({ ...e.deps, clock: good }, {})
                 const before = await snapshotOf(e)
+                await assert.rejects(() => planEdgeStockFix(e.deps, {}), { message: `invalid deps.clock.iso8(): ${TZ_MSG}` }, iso)
                 await assert.rejects(() => applyEdgeStockFix(e.deps, plan), { message: `invalid deps.clock.iso8(): ${TZ_MSG}` }, iso)
                 assert.deepEqual(await snapshotOf(e), before, iso)
             }

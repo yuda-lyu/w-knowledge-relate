@@ -13,6 +13,8 @@
 //   (同邊多提案由衝突核對之入口依提案全序取最優);使用者已豁免(提案不落地)而理由未變者不重提(值變了才重提)。
 // 【豁免之守門(登錄件同一規則)】queueEdgeReview、queueConflictCheck 遇已豁免之同一登錄,其豁免之來源(stockWaiverKeyOf)即本次之問題
 //   (`edge:<邊 id>:<來源標準>`)者不重開——使用者之裁示不被自動流程推翻;不同問題(或無來源)照登錄,前段之裁示留於待判之 history。
+// 【先記帳後登錄(beforeQueue)】存量處置之登錄須先記處置帳:確定要登錄而尚未寫入時,以登錄前之記錄(無則 null)呼叫 o.beforeQueue;其拋錯即不登錄。
+//   已有未結或已豁免而不登錄者不呼叫。
 // 【存量之豁免(stockWaiverKeyOf)】既有違反經覆核待判(RS6;衝突型為 RS4,ctx.stockStd 標來源)處理者——存量處置之 RS2／RS3／RS8、
 //   關聯段維護之清單外型別 RS1——使用者豁免該待判,即是對「該邊之該標準問題」之裁示:存量處置之登錄不重開同一問題之豁免(不同問題
 //   ——如型別判不了之豁免——照登錄,前段之裁示由待判之 history 留存),符合度掃描把它記為該標準之已豁免。單一判定,存量處置、
@@ -25,6 +27,7 @@
 
 import isobj from 'wsemi/src/isobj.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
+import isfun from 'wsemi/src/isfun.mjs'
 import { strOf, cutAtChar, STATUS, putHold, holdKey } from '../core/capturePackage.mjs'
 import { RS4 } from '../stores/conflictCheckPolicy.mjs'
 import { RS6 } from '../stores/edgeReviewPolicy.mjs'
@@ -93,13 +96,29 @@ export function stockSourceResolvedOf(hold, edge, ctx = {}) {
 const waivedSameProblem = (cur, edgeIdOf, std) => isestr(std) && stockWaiverKeyOf(cur) === holdKey(RS6.objectEdge, edgeIdOf, std)
 
 /**
+ * 登錄一件覆核待判(檔頭【先記帳後登錄】)
+ *
+ * @param {Object} holds 輸入 holds 集合
+ * @param {Object|null} cur 輸入登錄前之記錄
+ * @param {Object} h 輸入待判之欄位
+ * @param {String} at 輸入登錄時刻
+ * @param {Function} [beforeQueue] 輸入 (登錄前之記錄之複本｜null)=>undefined
+ * @returns {Promise} 回傳 Promise,resolve 回傳 'queued'
+ */
+async function enqueue(holds, cur, h, at, beforeQueue) {
+    if (isfun(beforeQueue)) beforeQueue(cur ? structuredClone(cur) : null)
+    await putHold(holds, h, at)
+    return 'queued'
+}
+
+/**
  * 登錄一條邊之 RS6 待判(存量 RS2／RS3／RS8 之修正入口;關聯段維護亦以之登錄清單外型別 RS1——型別退役而未宣告改名者交覆核重判;已有未結者不重登;
  *   使用者已豁免同一問題者不重開)
  *
  * @param {Object} holds 輸入 holds 集合
  * @param {Object} edge 輸入邊
  * @param {Object} o 輸入 { std:'RS1'|'RS2'|'RS3'|'RS8', why:String(原因;截至 160 碼元,不切開字元——切點落在一個字元中間者少取一個碼元),
- *   at:ISO(登錄時刻與期限起點;須帶時差), next?:String(下一步;未給用存量改寫理由之說明) }
+ *   at:ISO(登錄時刻與期限起點;須帶時差), next?:String(下一步;未給用存量改寫理由之說明), beforeQueue?:Function(檔頭【先記帳後登錄】) }
  * @returns {Promise} 回傳 Promise，resolve 回傳 'queued'｜'exists'｜'waived'(同一問題使用者已豁免)
  * @throws {RangeError} 須登錄而 at 不帶時差時拋出(不寫入)
  * @example
@@ -122,15 +141,14 @@ export async function queueEdgeReview(holds, edge, o) {
     const cur = await holds.get(holdKey(RS6.objectEdge, edge.id, RS6.std))
     if (cur?.status === 'open') return 'exists'
     if (waivedSameProblem(cur, edge.id, o.std)) return 'waived'
-    await putHold(holds, {
+    return enqueue(holds, cur, {
         object: RS6.objectEdge, oid: edge.id, std: RS6.std,
         reason: `存量 ${o.std}：${cutAtChar(o.why || '', 160)}`,
         next: o.next || RELATE_HOLD_NEXT.edgeReviewStock,
         owner: 'pipeline',
         deadline: relateHoldDeadlineOf(at),
         ctx: { from: edge.from, to: edge.to, type: edge.type, stockStd: o.std },
-    }, at)
-    return 'queued'
+    }, at, o.beforeQueue)
 }
 
 /**
@@ -138,7 +156,8 @@ export async function queueEdgeReview(holds, edge, o) {
  *
  * @param {Object} holds 輸入 holds 集合
  * @param {Object} o 輸入 { edgeId:String, from:String, to:String, reason:String(登錄原因), next?:String(下一步;未給為 RELATE_HOLD_NEXT.conflictCheck),
- *   ctx?:Object(附帶之脈絡;值為字串;stockStd 為來源標準), owner?:'pipeline'|'user'(預設 'pipeline'), at:ISO(登錄時刻與期限起點;須帶時差) }
+ *   ctx?:Object(附帶之脈絡;值為字串;stockStd 為來源標準), owner?:'pipeline'|'user'(預設 'pipeline'), at:ISO(登錄時刻與期限起點;須帶時差),
+ *   beforeQueue?:Function(檔頭【先記帳後登錄】) }
  * @returns {Promise} 回傳 Promise，resolve 回傳 'queued'｜'exists'(已有未結者)｜'waived'(同一問題使用者已豁免)
  * @throws {Error} edgeId、from、to、reason 非非空字串,holds 集合缺方法,或須登錄而 at 不帶時差(RangeError;不寫入)時拋出
  * @example
@@ -161,15 +180,14 @@ export async function queueConflictCheck(holds, o = {}) {
     const cur = await holds.get(holdKey(RS4.objectEdge, o.edgeId, RS4.std))
     if (cur?.status === 'open') return 'exists'
     if (waivedSameProblem(cur, o.edgeId, o.ctx?.stockStd)) return 'waived'
-    await putHold(holds, {
+    return enqueue(holds, cur, {
         object: RS4.objectEdge, oid: o.edgeId, std: RS4.std,
         reason: o.reason,
         next: isestr(o.next) ? o.next : RELATE_HOLD_NEXT.conflictCheck,
         owner: o.owner || 'pipeline',
         deadline: relateHoldDeadlineOf(at),
         ctx: { from: o.from, to: o.to, ...(isobj(o.ctx) ? o.ctx : {}) },
-    }, at)
-    return 'queued'
+    }, at, o.beforeQueue)
 }
 
 /**

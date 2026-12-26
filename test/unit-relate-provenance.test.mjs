@@ -530,11 +530,15 @@ describe('unit-relate-provenance', function() {
             return fs.readFileSync(`${dir}/graph.json`)
         }
 
-        it('預設與非 true 之值:graph.json 逐位元組同「邊無產出鏈」;只收 true(其餘視為關閉)', async () => {
+        it('預設與 false:graph.json 逐位元組同「邊無產出鏈」;給了而非布林者拋錯、不寫檔', async () => {
             const stripped = withP.map(({ produced, producedHistory, producedHistoryDropped, ...rest }) => rest)
             const want = await build(stripped, {})
-            for (const cfg of [{}, { graphProduced: false }, { graphProduced: 'true' }, { graphProduced: 1 }, { graphProduced: null }, { graphProduced: undefined }]) {
+            for (const cfg of [{}, { graphProduced: false }, { graphProduced: null }, { graphProduced: undefined }]) {
                 assert.ok((await build(withP, cfg)).equals(want), `關閉:${JSON.stringify(cfg)}`)
+            }
+            for (const v of ['true', 1]) {
+                await assert.rejects(() => build(withP, { graphProduced: v }), { message: 'invalid cfg.graphProduced: must be a boolean' })
+                assert.equal(fs.existsSync(`${TMP}/g${seq}`), false, '輸出目錄未建')
             }
         })
 

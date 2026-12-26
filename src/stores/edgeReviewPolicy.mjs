@@ -18,7 +18,7 @@
 
 import isarr from 'wsemi/src/isarr.mjs'
 import { strictTextOf as str } from '../core/capturePackage.mjs'
-import { PANEL_UNSURE, decidePanel, needThird } from '../core/summarizePackage.mjs'
+import { PANEL_UNSURE, decidePanel, needThird, strictReader, countOf } from '../core/summarizePackage.mjs'
 import { baseVerdictOf, classDecisionOf, edgeCheckScanOf, stockOrderOf } from './edgeCheckKit.mjs'
 
 /** 標準識別:ID、版本(檢核紀錄據以判重核)、待判登錄之物件種類 */
@@ -171,13 +171,18 @@ export function rs6VoteActionOf(v, o = {}) {
     return { action: d.action, type: d.type }
 }
 
+/** 存量佇列之輸入之可用鍵 */
+const QUEUE_KEYS = Object.freeze(['edges', 'conflictType', 'byId', 'checkOf', 'extracted', 'exclude', 'quota', 'typesVer', 'seenOf'])
+
 /**
  * 存量佇列:非衝突型之既有邊中檢核紀錄須(重)核者(RS6);觸及下游已處理筆記者先(與 RS4 之存量佇列同一規則;edgeCheckKit.stockOrderOf)、
  *   再依邊時刻舊到新;取 quota 條
  *
- * @param {Object} o 輸入 { edges:Array, conflictType, byId:Map(筆記), checkOf:(邊 id)=>檢核紀錄|null, extracted:(筆記 id)=>Boolean(下游已處理), exclude:Set(邊 id), quota:Integer,
+ * @param {Object} o 輸入 { edges:Array, conflictType, byId:Map(筆記), checkOf:(邊 id)=>檢核紀錄|null, extracted:(筆記 id)=>Boolean(下游已處理), exclude?:Set(邊 id;未給＝不排除),
+ *   quota?:Integer(非負;未給＝0,不排、仍回報進度),
  *   typesVer:String(關聯型別定義之版本;edgeCheckKit.relationTypesVersionOf), seenOf?:(筆記 id)=>String(判定所讀之素材,檢核雜湊成分;未給＝空) }
  * @returns {Object} 回傳 { queue:[{ edge, hash, touch }], total:Integer(受檢對象數), done:Integer(檢核紀錄有效者) }
+ * @throws {Error} o 給了而非物件、含不認得之鍵、quota 給了而非非負整數、exclude 給了而非 Set 時拋出
  * @example
  * const byId = new Map(['a', 'b', 'c'].map((id) => [id, { id, createdAt: '2026-01-01' }]))
  * const edges = [
@@ -194,8 +199,9 @@ export function rs6VoteActionOf(v, o = {}) {
  * // => [ 'e2' ] []
  */
 export function reviewQueueOf(o = {}) {
-    const quota = Number.isInteger(o.quota) && o.quota > 0 ? o.quota : 0
-    const exclude = o.exclude instanceof Set ? o.exclude : new Set()
+    const rd = strictReader('reviewQueueOf', o, 'o', QUEUE_KEYS)
+    const quota = countOf(rd, 'quota', 0, 0)
+    const exclude = rd.strict('exclude', null, (v) => v instanceof Set, 'a Set') ?? new Set()
     const all = edgeCheckScanOf({ ...o, keep: (e) => e.type !== o.conflictType, std: RS6.std, v: RS6.v })
     const due = all.filter((x) => x.due)
     const queue = quota ? due.filter((x) => !exclude.has(x.edge.id)).map(({ edge, hash, touch }) => ({ edge, hash, touch })).sort(stockOrderOf).slice(0, quota) : []

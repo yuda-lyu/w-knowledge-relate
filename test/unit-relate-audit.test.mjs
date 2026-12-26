@@ -21,7 +21,8 @@ import WOrm from 'w-orm-lmdb/src/WOrmLmdb.mjs'
 import W from 'w-data-pipeline/src/WDataPipeline.mjs'
 import { memStore, removeRoots } from './tools/captureForTest.mjs'
 import { tmpRoot } from './tools/relateTestKit.mjs'
-import { readMd, writeMd, noteMaterialText } from '../src/core/summarizePackage.mjs'
+import { readMd, noteMaterialText } from '../src/core/summarizePackage.mjs'
+import { writeMd } from './tools/summarizeForTest.mjs'
 import { createRelateDomain } from '../src/domain/relateDomain.mjs'
 import { makeEdge } from '../src/stores/edgeStore.mjs'
 import { checkEdge, EDGE_INFO_LABELS } from '../src/standards/edgeStandards.mjs'
@@ -409,12 +410,11 @@ describe('unit-relate-audit', function() {
 
     describe('範圍、上限、設定之容錯', function() {
 
-        it('only:只掃所列(不認得之 id、不掃之標準略過;空陣列＝全部);maxIds:列表與資訊截至上限而計數照實;opt 非物件 → 預設;缺集合(或其 select)即拋', async () => {
+        it('only:只掃所列(不認得之 id、不掃之標準略過);maxIds:列表與資訊截至上限而計數照實;opt 未給 → 預設;缺集合(或其 select)即拋', async () => {
             const f = fixture(dirOf())
             const stores = () => ({ notes: memStore(f.notes), relations: memStore(f.edges) })
             assert.deepEqual(Object.keys((await auditRelateStandards({ stores: stores(), domain: DOMAIN }, { only: ['RS3', 'RS9', 'RS10', 'XX'] })).standards), ['RS3'])
-            assert.deepEqual(Object.keys((await auditRelateStandards({ stores: stores(), domain: DOMAIN }, { only: [] })).standards), [...RELATE_AUDITED_STANDARD_IDS])
-            for (const bad of [null, 'x', 5, []]) assert.deepEqual(Object.keys((await auditRelateStandards({ stores: stores(), domain: DOMAIN }, bad)).standards), [...RELATE_AUDITED_STANDARD_IDS])
+            for (const none of [undefined, null, {}, { only: null, maxIds: null }]) assert.deepEqual(Object.keys((await auditRelateStandards({ stores: stores(), domain: DOMAIN }, none)).standards), [...RELATE_AUDITED_STANDARD_IDS])
             const one = (await auditRelateStandards({ stores: stores(), domain: DOMAIN }, { maxIds: 1 })).standards
             assert.deepEqual([one.RS1.violation, one.RS1.violations.length, one.RS2.info.history, one.RS2.infos.length], [3, 1, 1, 1])
             const zero = (await auditRelateStandards({ stores: stores(), domain: DOMAIN }, { maxIds: 0 })).standards.RS8
