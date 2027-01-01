@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { recLog, deepMerge, memStore, genClockTZ, withCheck, removeRoots } from './tools/captureForTest.mjs'
 import { bagCtx, writeMd } from './tools/summarizeForTest.mjs'
-import { tmpRoot } from './tools/relateTestKit.mjs'
+import { tmpRoot, callThenLeave } from './tools/relateTestKit.mjs'
 import { PANEL_UNSURE } from '../src/core/summarizePackage.mjs'
 import { checkKey } from '../src/core/stores/checks.mjs'
 import { holdKey, waiveHold, sha1, readJsonlRows } from '../src/core/capturePackage.mjs'
@@ -119,7 +119,7 @@ function env(o = {}) {
         ctx, notes, relations, holds, checks, log, calls, run, bag: ctx.bag, callAI,
         erLog: () => readJsonlRows(`${dir}/state/relate-edge-review.jsonl`),
         retiredLog: () => readJsonlRows(`${dir}/state/relate-retired.jsonl`),
-        // 還原 AI 標準撤出之邊即裁示,須記檢核紀錄(未開 checks 集合即於寫前拋——終審 D1)
+        // 還原 AI 標準撤出之邊即裁示,須記檢核紀錄(未開 checks 集合即於寫前拋)
         restoreDeps: { stores: { notes, relations, holds, checks }, dirs: { state: `${dir}/state`, relations: `${dir}/relations` }, domain: DOMAIN, clock },
     }
 }
@@ -236,6 +236,13 @@ describe('unit-relate-edgereview', function() {
         await assert.rejects(() => bad.run(), (e) => e.message === '既有邊覆核(relate.standards.edgeReview.enabled)已啟用,但缺席位 settings.relate.standards.ai.second')
     })
 
+    it('待判登錄之時刻無法解析者於段開頭記一行(標準與筆數),不靜默', async () => {
+        const bad = { id: 'x', object: RS6.objectEdge, oid: 'x', std: RS6.std, status: 'open', since: 'T1', at: 'T1', owner: 'user', reason: '測試', next: '測試' }
+        const e = env({ notes: ids(['a', 'b']), edges: [edge('a', 'b')], holds: [bad] })
+        await e.run()
+        assert.equal(e.log.lines.filter((l) => l === `INFO 關聯待判（${RS6.std}）：1 筆登錄之時刻無法解析（不比先後）`).length, 1, e.log.lines.join('\n'))
+    })
+
     it('成立:兩席 keep → 檢核合格(與 RS4 同一雜湊)、邊不動、帳記 keep;下一輪不重核;進度 1／1', async () => {
         const e0 = edge('a', 'b')
         const e = env({ notes: ids(['a', 'b']), edges: [e0] })
@@ -269,6 +276,20 @@ describe('unit-relate-edgereview', function() {
         const rec = await e.checks.get(checkKey(RS6.objectEdge, e2.id))
         assert.equal(rec.hash, await hashOf(e, n2), '記改寫後之值(下輪不重核;雜湊含關聯型別定義之版本與素材)')
         assert.ok(e.log.lines.some((l) => /^INFO 既有邊覆核：\[\[e\]\] ⇄ \[\[f\]\] 升為衝突/.test(l)), e.log.lines.join('\n'))
+    })
+
+    it('相對之 dirs.state:呼叫後切換工作目錄,既有邊覆核段之覆核帳與撤出稽核仍落呼叫當下之目錄', async () => {
+        const e0 = edge('a', 'b')
+        const e = env({ notes: ids(['a', 'b']), edges: [e0], review: all({ verdict: 'retire', reason: R_RET }) })
+        const state = e.ctx.deps.dirs.state
+        const from = state.slice(0, state.lastIndexOf('/'))
+        const away = `${from}/away`
+        fs.mkdirSync(away, { recursive: true })
+        e.ctx.deps.dirs.state = 'state'
+        await callThenLeave(from, away, () => e.run())
+        assert.deepEqual(fs.readdirSync(away), [], '呼叫後切入之目錄不得有任何產物')
+        assert.deepEqual(e.retiredLog().map((r) => [r.reason, r.edge.id]), [['rs6-retire', e0.id]])
+        assert.ok(e.erLog().length > 0, '覆核帳在原處')
     })
 
     it('無關聯:兩席 retire → 撤出(rs6-retire,稽核、可 restore-edge)、檢核記不合格', async () => {
@@ -321,7 +342,7 @@ describe('unit-relate-edgereview', function() {
         assert.equal((await e.holds.get(holdKey(RS6.objectEdge, e0.id, RS6.std))).status, 'resolved')
     })
 
-    it('共識之改寫(retype)之理由未達標準(RS8:數字不見於兩方區塊)→ 該次判定失敗(終審 D3 R60;失敗計):不改、不記檢核、待判 pipeline 重試(記 tries)、覆核帳 std-reject', async () => {
+    it('共識之改寫(retype)之理由未達標準(RS8:數字不見於兩方區塊)→ 該次判定失敗(失敗計):不改、不記檢核、待判 pipeline 重試(記 tries)、覆核帳 std-reject', async () => {
         const e0 = edge('a', 'b', COMP)
         const e = env({ notes: ids(['a', 'b']), edges: [e0], review: all({ verdict: 'change', type: IMPL, reason: '甲之年化報酬 37.5% 與乙之夏普比率 2.1 相互印證' }) })
         const d = detOf(await e.run())
@@ -341,7 +362,7 @@ describe('unit-relate-edgereview', function() {
     })
 
     it('存量排入(standards/edgeQueue):RS2 佔位理由之邊入 RS6 待判(不重登);兩席 keep 而現行理由不過納入閘、keep 決策下無改寫之票 → 撤出(std-retire、檢核不合格、待判結案,不記未能判定);restoreEdge 須給 opt.reason 新理由才可還原;兩席改理由 → 落地、結案', async () => {
-        // 規格:審查 A-A10(F 盤查 R2)——確定性違反不是「判不了」:修正(改寫理由)不成即移除(可還原)
+        // 規格:確定性違反不是「判不了」:修正(改寫理由)不成即移除(可還原)
         const at = '2026-10-05T00:00:00+08:00'
         const e0 = edge('a', 'b', T0, 'placeholder')
         const e = env({ notes: ids(['a', 'b']), edges: [e0], relate: { standards: { edgeReview: { perRun: 0 } } } })
@@ -390,7 +411,7 @@ describe('unit-relate-edgereview', function() {
     })
 
     it('現行理由確定不合格(含一般存量,不限存量排入者):送審時該項附「須以 change 改寫理由、不可 keep」(其餘項不附);兩席依指示改寫 → 過閘改寫(rs6StdFixed、檢核合格、待判結案);仍判 keep → 其 reason 不當理由用,std-retire;RS8 以兩端存量材料判(數字見於內容章者不誤判)、材料不可得之未能判定不據以撤出', async () => {
-        // 規格:審查 A-A10;類別擴及一般存量——RS6「理由具體」之合格不得掩蓋 RS2／RS8 之確定性違反。keep 之 reason 未定義為關聯理由
+        // 規格:類別擴及一般存量——RS6「理由具體」之合格不得掩蓋 RS2／RS8 之確定性違反。keep 之 reason 未定義為關聯理由
         //   (提示詞只對 change 定義),不得拿來改寫邊(2026-10-05 主代理審核 R2 後改)
         const at = '2026-10-05T00:00:00+08:00'
         const ePh = edge('a', 'b', T0, 'placeholder')
@@ -443,7 +464,7 @@ describe('unit-relate-edgereview', function() {
         assert.equal((await e.checks.get(checkKey(RS6.objectEdge, eF.id))).results.RS6.status, 'pass')
     })
 
-    it('清單外之現行型別(型別退役而未宣告改名;審查 A-B9):覆核開啟 → 關聯段維護登錄 RS6 待判(不重登);兩席改為清單內型別 → 改型(不受封閉清單約束);兩席 keep(未給清單內型別)→ type-split 交使用者;提示詞只對該項附指示;覆核未開 → 只告警不登錄', async () => {
+    it('清單外之現行型別(型別退役而未宣告改名):覆核開啟 → 關聯段維護登錄 RS6 待判(不重登);兩席改為清單內型別 → 改型(不受封閉清單約束);兩席 keep(未給清單內型別)→ type-split 交使用者;提示詞只對該項附指示;覆核未開 → 只告警不登錄', async () => {
         const off = edge('a', 'b', '舊型別', R0)
         const e = env({ notes: ids(['a', 'b', 'c', 'd']), edges: [off, edge('c', 'd', '舊型別', R0)], relate: { standards: { edgeReview: { perRun: 0 } } }, review: (seat, it) => (it.a === '標題a' ? { verdict: 'change', type: T1, reason: R0 } : { verdict: 'keep', reason: '' }) })
         const d = detOf(await e.run())
@@ -482,7 +503,7 @@ describe('unit-relate-edgereview', function() {
         assert.equal(D(V({ verdict: 'change', type: T1, reason: R_NEW }, { verdict: 'change', type: T1, reason: R0 })).action, 'retype')
     })
 
-    it('檢核雜湊含關聯型別定義之版本(審查 A-B9):清單成員(不計列序)、衝突型、型別角色任一變 → 版本變 → 既有 RS6 檢核作廢、存量重排重核', async () => {
+    it('檢核雜湊含關聯型別定義之版本:清單成員(不計列序)、衝突型、型別角色任一變 → 版本變 → 既有 RS6 檢核作廢、存量重排重核', async () => {
         const v0 = relationTypesVersionOf(DOMAIN)
         assert.equal(relationTypesVersionOf({ ...DOMAIN, relationTypes: [...DOMAIN.relationTypes].reverse() }), v0, '列序不計')
         assert.notEqual(relationTypesVersionOf({ ...DOMAIN, relationTypes: [...DOMAIN.relationTypes, '新型別'] }), v0, '新增型別')
@@ -505,7 +526,7 @@ describe('unit-relate-edgereview', function() {
     })
 
     // 設定值之預設與值域('' 或 ISO 日期;錯即啟動期拋錯)由 unit-settings 之「完成期限」案驗(設定之斷言集中於一處)
-    it('完成期限(審查 A-B14、B-M6):relate.standards.edgeReview.deadline 給了即隨 detail 帶出 rs6Deadline(未給不帶)', async () => {
+    it('完成期限:relate.standards.edgeReview.deadline 給了即隨 detail 帶出 rs6Deadline(未給不帶)', async () => {
         const e = env({ notes: ids(['a', 'b']), edges: [edge('a', 'b')], relate: { standards: { edgeReview: { deadline: '2026-12-31' } } } })
         assert.equal(detOf(await e.run()).rs6Deadline, '2026-12-31')
         const f = env({ notes: ids(['a', 'b']), edges: [edge('a', 'b')] })
@@ -612,7 +633,7 @@ describe('unit-relate-edgereview', function() {
         assert.equal(await e.checks.get(checkKey(RS6.objectEdge, e0.id)), null)
     })
 
-    it('第三席中止(中止不計、失敗計之對照):送第三席之項本輪不判——待判一字不動(tries 不增、不因中止而轉使用者)、存量不立待判、不記檢核、不寫覆核帳;其後之頁仍以前兩席判而不再叫第三席、需第三席者同不判(終審 D5 R62;原則②中止不計)、記 rs6Aborted 與 INFO 一句。第三席失敗(非中止)→ 該些項照缺票重試:待判 tries＋1(逾 maxTries 轉使用者)、存量立待判、其後之頁照核', async () => {
+    it('第三席中止(中止不計、失敗計之對照):送第三席之項本輪不判——待判一字不動(tries 不增、不因中止而轉使用者)、存量不立待判、不記檢核、不寫覆核帳;其後之頁仍以前兩席判而不再叫第三席、需第三席者同不判(原則②中止不計)、記 rs6Aborted 與 INFO 一句。第三席失敗(非中止)→ 該些項照缺票重試:待判 tries＋1(逾 maxTries 轉使用者)、存量立待判、其後之頁照核', async () => {
         // 第一頁:待判之 c—d(tries 1)、存量 a—b;第二頁:存量 e—f(邊時刻較新,排後)——三條皆兩席不一致(第一席 keep、第二席撤)→ 第三席
         const e1 = edge('a', 'b')
         const e2 = edge('c', 'd')
@@ -647,7 +668,7 @@ describe('unit-relate-edgereview', function() {
         assert.deepEqual(f.erLog().map((r) => [r.outcome, r.why]), [['retry', 'missing'], ['retry', 'missing'], ['retry', 'missing']])
     })
 
-    it('判定小組之單頁執行取摘要套件之 runPanelPage(終審 D5;stages/checkPanelPages 只剩分頁迴圈):第二席之項序依 sha1(`rs6|<邊 id>`) 逐項打亂、編號隨項不變;第一席為原序', async () => {
+    it('判定小組之單頁執行取摘要套件之 runPanelPage(stages/checkPanelPages 只剩分頁迴圈):第二席之項序依 sha1(`rs6|<邊 id>`) 逐項打亂、編號隨項不變;第一席為原序', async () => {
         const es = [edge('a', 'b'), edge('c', 'd', T0, R0, '2026-01-06T00:00:00+08:00'), edge('e', 'f', T0, R0, '2026-01-07T00:00:00+08:00'), edge('g', 'h', T0, R0, '2026-01-08T00:00:00+08:00')]
         const e = env({ notes: ids(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']), edges: es, review: all({ verdict: 'keep', reason: '' }) })
         await e.run()
@@ -668,9 +689,9 @@ describe('unit-relate-edgereview', function() {
         assert.equal(e.bag.get(RELATE_CTX_FLAGS.edgesChanged), 2)
     })
 
-    // ─── P3b(2026-10-29 終審 D3):兄弟段與待判生命週期 ───
+    // ─── 兄弟段與待判生命週期 ───
 
-    it('升為衝突於衝突核對開啟時不先寫(終審 D3 R61;原則④未能判定不得算合格):提案持久為 RS4 提案待判並交本輪核對(以核對第一、二席投票——提案席即首席,不再投)、本邊之 RS6 檢核記未能判定、覆核帳 upgrade-deferred、待判結案、計 rs4Deferred;核對成立 → 改為衝突型、RS4 檢核合格;核對判非衝突 → 邊不動、另登錄 RS6 使用者待判(兩段之判定不一致)', async () => {
+    it('升為衝突於衝突核對開啟時不先寫(原則④未能判定不得算合格):提案持久為 RS4 提案待判並交本輪核對(以核對第一、二席投票——提案席即首席,不再投)、本邊之 RS6 檢核記未能判定、覆核帳 upgrade-deferred、待判結案、計 rs4Deferred;核對成立 → 改為衝突型、RS4 檢核合格;核對判非衝突 → 邊不動、另登錄 RS6 使用者待判(兩段之判定不一致)', async () => {
         const e0 = edge('a', 'b')
         const hold6 = { id: holdKey(RS6.objectEdge, e0.id, RS6.std), object: RS6.objectEdge, oid: e0.id, std: RS6.std, status: 'open', owner: 'pipeline', reason: 'r', next: 'n', since: OLD, at: OLD, tries: 0, ctx: {} }
         const mk = (cc) => env({ notes: ids(['a', 'b']), edges: [e0], holds: [hold6], relate: { standards: { conflictCheck: { enabled: true }, edgeReview: { perRun: 0 } } }, review: all({ verdict: 'change', type: C, reason: R_C }), cc })
@@ -696,7 +717,7 @@ describe('unit-relate-edgereview', function() {
         assert.deepEqual([dg.rs6Upgraded, 'rs4Deferred' in dg, (await g.relations.get(e0.id)).type], [1, false, C])
     })
 
-    it('待判生命週期(終審 D3 R57／R58／R66／R59;原則①③⑤):存量不重排有未結待判(任何負責者)或豁免仍涵蓋現值之邊(值變後重排);過時待判不分負責者結案(已成衝突型、已撤出、端點不在),隔離之使用者待判除外;使用者要求重試而未得判定 → 負責者與下一步不改、只記原因與 tries;陳舊 → 本輪不判、待判一字不動、不記檢核、不寫覆核帳', async () => {
+    it('待判生命週期(原則①③⑤):存量不重排有未結待判(任何負責者)或豁免仍涵蓋現值之邊(值變後重排);過時待判不分負責者結案(已成衝突型、已撤出、端點不在),隔離之使用者待判除外;使用者要求重試而未得判定 → 負責者與下一步不改、只記原因與 tries;陳舊 → 本輪不判、待判一字不動、不記檢核、不寫覆核帳', async () => {
         const T6 = '2026-01-06T00:00:00+08:00'
         const [ab, cd, gh, ij, kl, mn, op, qr] = [edge('a', 'b'), edge('c', 'd'), edge('g', 'h', C, R_C), edge('i', 'j'), edge('k', 'l'), edge('m', 'n'), edge('o', 'p'), edge('q', 'r')]
         const ef = edge('e', 'f', T0, R0, '2026-01-09T00:00:00+08:00')
@@ -730,7 +751,7 @@ describe('unit-relate-edgereview', function() {
         assert.deepEqual([await e.checks.get(checkKey(RS6.objectEdge, qr.id)), (await e.relations.get(qr.id)).reason, e.erLog().map((r) => r.outcome).sort()], [null, R_NEW, ['keep', 'retry']])
     })
 
-    it('入項前預檢(終審 D8;standards/edgeQueue 之 stockSourceResolvedOf):存量排入之待判(ctx.stockStd)而來源標準現值已合格 → 結案(how 一句、rs6SourceResolved)、不送兩席、不記檢核;仍違反 → 照送;RS8 材料不可得(未能判定)→ 照送;負責者 user 要求重試 → 不預檢、照送;維護登錄之清單外型別(RS1)回到清單 → 結案', async () => {
+    it('入項前預檢(standards/edgeQueue 之 stockSourceResolvedOf):存量排入之待判(ctx.stockStd)而來源標準現值已合格 → 結案(how 一句、rs6SourceResolved)、不送兩席、不記檢核;仍違反 → 照送;RS8 材料不可得(未能判定)→ 照送;負責者 user 要求重試 → 不預檢、照送;維護登錄之清單外型別(RS1)回到清單 → 結案', async () => {
         const at = '2026-10-05T00:00:00+08:00'
         const fixedAb = edge('a', 'b', T0, R_NEW) // 存量 RS2 排入後理由已被他途改好
         const stillCd = edge('c', 'd', T0, 'placeholder') // 仍違反 → 送兩席
@@ -756,7 +777,7 @@ describe('unit-relate-edgereview', function() {
         for (const [title, sent] of [['標題a', false], ['標題i', false], ['標題c', true], ['標題e', true], ['標題g', true]]) assert.equal(p.includes(`標題：${title}`), sent, `${title} ${sent ? '送審' : '不送審'}`)
     })
 
-    it('AI 改寫之逆(終審 D16;ops/noteOps 之 revertEdgeRevision):覆核改理由後撤回 → 回復改寫前之值(過閘)、覆核帳 reverted(revertOf＝該列 at)、視為 RS6 裁示(檢核 user 合格、存量不再重排不派兩席);再撤回 → 最後一筆已是撤回;升為衝突後撤回 → 回復非衝突型、寫降級事件;現值其後另被改動 → 不覆寫;改寫前之值不合標準 → 不可逆', async () => {
+    it('AI 改寫之逆(ops/noteOps 之 revertEdgeRevision):覆核改理由後撤回 → 回復改寫前之值(過閘)、覆核帳 reverted(revertOf＝該列 at)、視為 RS6 裁示(檢核 user 合格、存量不再重排不派兩席);再撤回 → 最後一筆已是撤回;升為衝突後撤回 → 回復非衝突型、寫降級事件;現值其後另被改動 → 不覆寫;改寫前之值不合標準 → 不可逆', async () => {
         const e1 = edge('a', 'b')
         const e3 = edge('e', 'f')
         const ePh = edge('g', 'h', T0, 'placeholder')
@@ -803,7 +824,7 @@ describe('unit-relate-edgereview', function() {
         assert.deepEqual(e.erLog().filter((x) => x.outcome === 'reverted').map((x) => x.edgeId), [e1.id, e3.id], '不可逆者不記帳')
     })
 
-    it('各返回點皆重算未結待判與進度(終審 F6;原則①同衝突核對):時間不足而延後時,入口已結案之過時待判不再計入 rs6Pending', async () => {
+    it('各返回點皆重算未結待判與進度(原則①同衝突核對):時間不足而延後時,入口已結案之過時待判不再計入 rs6Pending', async () => {
         const gone = edge('a', 'b')
         const hold = { id: holdKey(RS6.objectEdge, gone.id, RS6.std), object: RS6.objectEdge, oid: gone.id, std: RS6.std, status: 'open', owner: 'user', reason: 'r', next: 'n', since: OLD, at: OLD, tries: 0, ctx: {} }
         const e = env({ notes: ids(['a', 'b', 'c', 'd']), edges: [edge('c', 'd')], holds: [hold] })

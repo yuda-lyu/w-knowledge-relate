@@ -14,6 +14,7 @@
 
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import path from 'node:path'
 import { memStore, genClockTZ, recLog, lexSource, sourceFilesOf } from './tools/captureForTest.mjs'
 import { bagCtx, writeMd } from './tools/summarizeForTest.mjs'
 import { PKG_ROOT, tmpRoot, removeRoots } from './tools/relateTestKit.mjs'
@@ -211,6 +212,19 @@ describe('unit-relate-note-file', function() {
             assert.deepEqual([matchAny(RELATE_LOG_KNOWN, lines[0]).length, matchAny(RELATE_LOG_MUST_SEE, lines[0]).length], [1, 0], '已知類')
             const again = await projectNotes(e.deps, pendingOf(e), { ledger: openRelateLedgers(e.deps.dirs.state).dirty })
             assert.deepEqual([again.projected, 'writeFailed' in again, 'skipped' in again, pendingOf(e), readMd(e.file('n1')).front.related], [1, false, false, [], ['n2']])
+        })
+
+        it('同一時戳兩次手改另存:第二份另取檔名,第一份原樣保留', async () => {
+            const e = await env()
+            const edges = await e.deps.stores.relations.select()
+            const cfg = { manualDir: `${e.dir}/manual`, stamp: '20270102' }
+            const first = fs.readFileSync(e.file('n1'), 'utf8')
+            const r1 = projectNote(await e.notes.get('n1'), edges, () => '', cfg)
+            const edited = fs.readFileSync(e.file('n1'), 'utf8') + '\n- 手改一行\n'
+            fs.writeFileSync(e.file('n1'), edited, 'utf8')
+            const r2 = projectNote({ ...(await e.notes.get('n1')), projHash: r1.projHash }, edges, () => '', cfg)
+            assert.deepEqual([r1.manual, r2.manual, r1.backup !== r2.backup], [true, true, true], `${r1.backup} ${r2.backup}`)
+            assert.deepEqual([fs.readFileSync(r1.backup, 'utf8'), fs.readFileSync(r2.backup, 'utf8')], [first, edited])
         })
 
         it('重讀、另存、改名任一步失敗皆同(projectNote 不拋);參數給錯者仍拋(N6)', async () => {
@@ -434,6 +448,8 @@ describe('unit-relate-note-file', function() {
             const before = stateOf()
             const dry = await restoreNote(e.deps, 'n3', { dryRun: true })
             assert.match(dry.refused, /還原筆記 n3：md 之屬性區塊有問題（讀不到屬性區塊），修正後無法安全寫回——不還原/)
+            // 請使用者修正者為現存之 md(非封存之副本)
+            assert.equal(path.resolve(/（修正 (.+) 之檔首屬性區塊後重新執行）/.exec(dry.refused)?.[1] ?? ''), path.resolve(e.file('n3')), dry.refused)
             await assert.rejects(restoreNote(e.deps, 'n3', { project: false }), /md 之屬性區塊有問題（讀不到屬性區塊），修正後無法安全寫回——不還原/)
             assert.deepEqual([fs.readFileSync(e.file('n3'), 'utf8'), await e.notes.get('n3') ?? null, stateOf()], [BODY, null, before])
             const plain = { check: async ({ md }) => ({ ...PASSED, md }) }

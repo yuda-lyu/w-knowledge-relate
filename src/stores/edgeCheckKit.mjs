@@ -19,7 +19,7 @@
 import isarr from 'wsemi/src/isarr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
-import { sha1, cmp, oneline, strictTextOf as str } from '../core/capturePackage.mjs'
+import { sha1, cmp, oneline, strictTextOf as str, timeOrderOf } from '../core/capturePackage.mjs'
 import { PANEL_UNSURE, PANEL_WHY, decidePanel, needThird } from '../core/summarizePackage.mjs'
 import { needsCheck } from '../core/stores/checks.mjs'
 import { edgeTimeOf } from './edgeStore.mjs'
@@ -29,6 +29,9 @@ export const EDGE_VERDICTS = Object.freeze(['keep', 'change', 'retire', PANEL_UN
 
 /** 票之理由最短字數(change／retire;同正向理由具體率之判準) */
 export const EDGE_VERDICT_MIN_REASON = 10
+
+/** 邊時刻之先後(舊到新;比毫秒,無法解析者最前) */
+const byEdgeTime = timeOrderOf('at')
 
 /**
  * 單票驗證之共同前段(檔頭【票】):裁決值正規化、理由去多餘空白、change 之型別解析(清單內原樣,或 resolveType 之對映)、
@@ -48,7 +51,8 @@ export const EDGE_VERDICT_MIN_REASON = 10
 export function baseVerdictOf(raw, o = {}) {
     if (!raw || typeof raw !== 'object') return null
     const verdict = str(raw.verdict).toLowerCase()
-    const reason = oneline(raw.reason, null)
+    // 理由只收字串:物件、數字等非字串視為沒有理由(否則成文字後會通過字數判定)
+    const reason = typeof raw.reason === 'string' ? oneline(raw.reason, null) : ''
     if (verdict === PANEL_UNSURE) return PANEL_UNSURE
     if (verdict === 'keep') return { verdict: 'keep', reason }
     if (verdict === 'retire') return reason.length >= EDGE_VERDICT_MIN_REASON ? { verdict: 'retire', reason } : null
@@ -266,9 +270,9 @@ export function edgeCheckScanOf(o = {}) {
  * @returns {Number} 回傳比較值
  * @example
  * const list = [
- *     { edge: { id: 'e1', createdAt: '2026-02-01' }, touch: false },
- *     { edge: { id: 'e2', createdAt: '2026-03-01' }, touch: true },
- *     { edge: { id: 'e3', createdAt: '2026-01-01' }, touch: false },
+ *     { edge: { id: 'e1', createdAt: '2026-02-01T00:00:00+08:00' }, touch: false },
+ *     { edge: { id: 'e2', createdAt: '2026-03-01T00:00:00+08:00' }, touch: true },
+ *     { edge: { id: 'e3', createdAt: '2026-01-01T00:00:00+08:00' }, touch: false },
  * ]
  * console.log(stockOrderOf(list[0], list[1]), stockOrderOf(list[0], list[2]) > 0)
  * // => 1 true
@@ -276,7 +280,7 @@ export function edgeCheckScanOf(o = {}) {
  * // => [ 'e2', 'e3', 'e1' ]
  */
 export function stockOrderOf(x, y) {
-    return Number(y.touch) - Number(x.touch) || cmp(edgeTimeOf(x.edge), edgeTimeOf(y.edge)) || cmp(x.edge.id, y.edge.id)
+    return Number(y.touch) - Number(x.touch) || byEdgeTime({ at: edgeTimeOf(x.edge) }, { at: edgeTimeOf(y.edge) }) || cmp(x.edge.id, y.edge.id)
 }
 
 export default { EDGE_VERDICTS, EDGE_VERDICT_MIN_REASON, baseVerdictOf, sameEdgeVerdict, seatVotesOf, relationTypesVersionOf, edgeCheckHashOf, shuffleStable, classDecisionOf, edgeCheckScanOf, stockOrderOf }

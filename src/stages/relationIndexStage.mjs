@@ -13,7 +13,7 @@ import isestr from 'wsemi/src/isestr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import { renderFrontmatter, SUMMARIZE_CTX_FLAGS, strictReader, settingsReader, countOf, boolOf } from '../core/summarizePackage.mjs'
 import { INDEX_STAGE_OPT_KEYS } from '../core/relateOptions.mjs'
-import { writeFileAtomic, oneline, cmp, defineMw, applyTaps, makeMsg, runChainOverMsgs, stdReport, stageFields } from '../core/capturePackage.mjs'
+import { writeFileAtomic, oneline, cmp, defineMw, applyTaps, makeMsg, runChainOverMsgs, stdReport, stageFields, absPathOf } from '../core/capturePackage.mjs'
 import { RELATE_INDEX_TITLE } from '../core/relateSettings.mjs'
 import { RELATE_CTX_FLAGS } from '../logContract.mjs'
 import { indexDirtyOf, createRelateState, LEDGER_FILES } from '../stores/relateLedgers.mjs'
@@ -64,6 +64,7 @@ export async function rebuildRelationIndex(stores, cfg) {
         throw new Error('rebuildRelationIndex 需要 stores.relations 與 stores.notes（皆需 select 方法）')
     }
 
+    const dir = absPathOf(cfg.dir) // 相對者以呼叫當下之工作目錄為基準(寫檔在讀集合之後)
     const edges = await stores.relations.select()
     const notes = await stores.notes.select()
     const titleOf = new Map(notes.map((n) => [n.id, n.title]))
@@ -92,8 +93,8 @@ export async function rebuildRelationIndex(stores, cfg) {
         for (const e of byTo.get(id) || []) lines.push(`- [${e.type}] ← [[${e.from}]] ${oneline(titleOf.get(e.from), null)}：${oneline(e.reason, null)}`)
         lines.push('')
     }
-    writeFileAtomic(path.join(cfg.dir, 'index.md'), lines.join('\n'))
-    writeFileAtomic(path.join(cfg.dir, 'graph.json'), JSON.stringify({
+    writeFileAtomic(path.join(dir, 'index.md'), lines.join('\n'))
+    writeFileAtomic(path.join(dir, 'graph.json'), JSON.stringify({
         updatedAt: cfg.nowIso,
         nodes: notes.map((n) => ({ id: n.id, title: n.title, category: n.category, concepts: n.concepts || [] })),
         edges: edges.map((e) => ({ from: e.from, to: e.to, type: e.type, reason: e.reason, ...(graphProduced && isobj(e.produced) ? { produced: { stamp: e.produced.stamp, stage: e.produced.stage, provider: e.produced.provider } } : {}) })),
@@ -194,10 +195,11 @@ export function stageRelationIndex(opt = {}) {
         ...stageFields(opt, { name: 'relationIndex' }),
         run: async (ctx) => {
             boolOf(settingsReader('stageRelationIndex', ctx.deps?.settings, 'relate'), 'graphProduced', false) // 設定給錯者於此拋(先於讀寫;逐項鏈內之拋錯只記為失敗)
+            const stateDir = isestr(ctx.deps?.dirs?.state) ? absPathOf(ctx.deps.dirs.state) : null // 狀態檔於逐項鏈之後才寫
             const r = await runChainOverMsgs({ chain, ctx, msgs: [makeMsg('maintenance', {})], chainName: 'relate.relationIndex' })
             const failed = r.fails > 0
-            if (isestr(ctx.deps?.dirs?.state) && indexDirtyOf(ctx.deps.dirs.state) !== failed) {
-                createRelateState(path.join(ctx.deps.dirs.state, LEDGER_FILES.state)).set({ indexDirty: failed })
+            if (stateDir && indexDirtyOf(stateDir) !== failed) {
+                createRelateState(path.join(stateDir, LEDGER_FILES.state)).set({ indexDirty: failed })
             }
             return stdReport({ ok: r.fails === 0, stats: { in: 1, out: 1, fail: r.fails } })
         },

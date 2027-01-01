@@ -23,7 +23,7 @@
 //   不觸發重核;原本就不同步者(另有未處理之變更)不動。呼叫端之連鎖(如讀關聯之下游之邊庫快照)經 opt.onEdgeFixed(before, after) 處置,
 //   其回傳之物件併入該帳列(回退時經 opt.onEdgeRolledBack(row) 換回)。兩端之投影交呼叫端:套用與回退回傳受影響之兩端(affected),
 //   以 ops/projectOps 之 projectAffected 記待投影、總覽待重建並當場投影。
-// 【處置帳】抓取套件之帳協定(opt.ledgerFile;未給為 deps.dirs.state 下之 STOCK_LEDGER_FILE——四工作與宿主同一本帳,本模組只讀寫自己之列):
+// 【處置帳】抓取套件之帳協定(opt.ledgerFile;未給為 deps.dirs.state 下之 STOCK_LEDGER_FILE——各知識套件與使用端可共用同一本帳,本模組只讀寫自己之列):
 //   邊列 { at, object:'edge', id, stds:['RS3'], changes, before:{ edge(處置前之邊全值) }, after:{ edge(處置後之邊全值) }, …onEdgeFixed 之回傳,
 //   check?:{ from, to }(檢核紀錄之雜湊換值) };覆核列 { at, object:'edge-review', id:邊 id, stds, before:{ hold:登錄前之記錄｜null }, hold:登錄鍵 };
 //   修不了之待判列 { at, object:'hold', id:登錄鍵, stds, before:{ hold }, hold:登錄鍵 };結案列 { at, object:'hold-resolved', id:登錄鍵, stds, before:{ hold:結案前之登錄 }, hold:登錄鍵 };
@@ -62,9 +62,9 @@ import isestr from 'wsemi/src/isestr.mjs'
 import {
     STATUS, strOf, cutAtChar, scriptOf, sameValue,
     holdKey, stockLedgerFileOf, stockAtOf, stockLedgerRowsOf, stockLedgerWriter, appendRollbackRow, rollbackPlanOf, stockErrorOf, holdStockUnfixable, closeStockHold, rollbackStockHold, reopenStockHold,
-    stockHoldProblems, readJsonlRows, msOfTimeTZParam,
+    stockHoldProblems, readJsonlRows, openRunOf, rowKeyOf, rollbackRowsOf, absPathOf
 } from '../core/capturePackage.mjs'
-import { strictReader, countOf, boolOf, funOf, strListOf, readNoteFile, openRunOf, rowKeyOf } from '../core/summarizePackage.mjs'
+import { strictReader, countOf, boolOf, funOf, strListOf, readNoteFile } from '../core/summarizePackage.mjs'
 import { checkKey } from '../core/stores/checks.mjs'
 import { sameEdge } from '../stores/edgeStore.mjs'
 import { createEdgeProvenance, stampEdge, withProducedRestored, producedFieldsOf, EDGE_PRODUCED_STAGES } from '../stores/edgeProvenance.mjs'
@@ -136,23 +136,6 @@ const ROLLBACK_OPT_KEYS = Object.freeze(['at', 'ledgerFile', 'onEdgeRolledBack',
 const LEDGER_OPT_KEYS = Object.freeze(['since', 'at', 'allowBad'])
 
 /**
- * 處置時刻:opt.at 給了須帶時差;未給取 deps.clock.iso8()——回空值(undefined、null、空字串)者取現在,其餘同判準——無時鐘亦取現在
- *
- * @param {Object} deps 輸入依賴物件
- * @param {String} [optAt] 輸入 opt.at 之值
- * @returns {String} 回傳時刻字串
- * @throws {Error} 兩者之一給了而非帶時差之時刻字串時拋出
- */
-function nowOf(deps, optAt) {
-    msOfTimeTZParam(optAt, 'opt.at')
-    if (isestr(optAt)) return optAt
-    const v = deps?.clock?.iso8?.()
-    if (v === undefined || v === null || v === '') return stockAtOf({}, {})
-    msOfTimeTZParam(v, 'deps.clock.iso8()', { required: true })
-    return v
-}
-
-/**
  * 處置帳之路徑(寫入目標:給了而非非空字串即拋,不改用預設位置)
  *
  * @param {Object} deps 輸入依賴物件
@@ -209,12 +192,13 @@ function edgeRowUnitsOf(r) {
  * @throws {Error} 寫邊時 deps.dirs.state 未給則拋出(不靜默略過記帳)
  */
 function edgeLedgersOf(deps, where) {
+    const stateDir = absPathOf(deps?.dirs?.state) // 呼叫當下定案:開帳在第一次寫邊之時(其前已有等待)
     let ledgers = null
     return {
         touch: (ids) => {
             if (!ledgers) {
-                if (!isestr(deps?.dirs?.state)) throw new Error(`${where} 需要 deps.dirs.state（寫邊前記待投影與總覽待重建）`)
-                ledgers = openRelateLedgers(deps.dirs.state, { stamp: deps.clock?.stamp8?.(), log: deps.log }) // 壞帳之告警同關聯段(字樣一份)
+                if (!isestr(stateDir)) throw new Error(`${where} 需要 deps.dirs.state（寫邊前記待投影與總覽待重建）`)
+                ledgers = openRelateLedgers(stateDir, { stamp: deps.clock?.stamp8?.(), log: deps.log }) // 壞帳之告警同關聯段(字樣一份)
             }
             ledgers.touch(ids)
         },
@@ -438,7 +422,7 @@ export async function planEdgeStockFix(deps, opt = {}) {
     const wantIds = strListOf(rd, 'ids')
     const ids = wantIds ? new Set(wantIds) : null
     const limit = countOf(rd, 'limit', Infinity)
-    const at = nowOf(deps, rd.read('at'))
+    const at = stockAtOf(deps, { at: rd.read('at') })
 
     const items = []
     const unfixable = []
@@ -501,20 +485,6 @@ export async function planEdgeStockFix(deps, opt = {}) {
 }
 
 /**
- * 帳上某時刻之列之下一個序號:寫列器之序號每次自 0 起,同一時刻再次處置者(他工作之列亦同)接續編號——回退列以時刻＋序號對應,重號即連帶排除另一列
- *
- * @param {String} ledgerFile 輸入處置帳路徑
- * @param {String} at 輸入時刻
- * @returns {Integer} 回傳序號(帳上無該時刻之列者 0)
- * @throws {Error} 帳讀取失敗時拋出(不存在者 0;無法解析之列略過)
- */
-function nextSeqOf(ledgerFile, at) {
-    let n = 0
-    for (const r of readJsonlRows(ledgerFile)) if (r.at === at && Number.isInteger(r.seq) && r.seq >= n) n = r.seq + 1
-    return n
-}
-
-/**
  * 開標記檔並查其所記之未完帳列皆在帳上(檔頭【中斷後重跑】;已回退、作廢者亦算在)
  *
  * @param {String} ledgerFile 輸入處置帳路徑
@@ -535,36 +505,6 @@ function openEdgeRunOf(ledgerFile, kind, at) {
 }
 
 /**
- * 給定之列中須回退者與略過者(檔頭【已回退之列】)
- *
- * @param {String} ledgerFile 輸入處置帳路徑
- * @param {Array} rows 輸入本模組之帳列(依處理之序)
- * @returns {Object} 回傳 { rows:Array(須回退者;依輸入序), skipped:[{ id, object, at, seq?, kind:'rolledBack'|'voided'|'accepted'|'duplicate' }] }
- * @throws {Error} 帳讀取失敗時拋出(不存在者視為空帳;無法解析之列略過)
- */
-function rollbackRowsOf(ledgerFile, rows) {
-    if (!rows.length) return { rows, skipped: [] }
-    const live = new Set(readEdgeStockLedger(ledgerFile, { allowBad: true }).map(rowKeyOf))
-    const listed = rows.every((r) => live.has(rowKeyOf(r))) ? [] : readJsonlRows(ledgerFile)
-    const known = new Set(listed.filter(isEdgeRow).map(rowKeyOf))
-    // 回退列之對應同抓取套件之讀帳:帶 rollbackOfSeq 者對應該序號,否則對應同一物件同一 id
-    const undoneBy = (r) => listed.findLast((b) => b.rollbackOf === r.at && (Number.isInteger(b.rollbackOfSeq) ? b.rollbackOfSeq === r.seq : b.object === r.object && b.id === r.id))
-    const seen = new Set()
-    const out = { rows: [], skipped: [] }
-    for (const r of rows) {
-        const key = rowKeyOf(r)
-        // 沒有序號之舊列:同一時刻同一物件可有兩次處置,以整列辨識
-        const same = Number.isInteger(r.seq) ? key : JSON.stringify(r)
-        const by = !live.has(key) && known.has(key) ? undoneBy(r) : null
-        const kind = by ? (by.voided ? 'voided' : by.accepted ? 'accepted' : 'rolledBack') : seen.has(same) ? 'duplicate' : ''
-        seen.add(same)
-        if (kind) out.skipped.push({ id: strOf(r.id), object: r.object, at: r.at, ...(Number.isInteger(r.seq) ? { seq: r.seq } : {}), kind })
-        else out.rows.push(r)
-    }
-    return out
-}
-
-/**
  * 一次套用之寫帳(記帳前先建標記檔;各列帶 seq)
  *
  * @param {String} ledgerFile 輸入處置帳路徑
@@ -573,14 +513,13 @@ function rollbackRowsOf(ledgerFile, rows) {
  * @returns {Object} 回傳 { rows:Array(本次之有效帳列), log:(row)=>帳列, voidRow:(帳列, 原因)=>undefined }
  */
 function applyLedgerOf(ledgerFile, at, run) {
-    const writer = stockLedgerWriter(ledgerFile, at)
-    let next = null
+    // 同一時刻再次處置者(他工作之列亦同)序號接續編號——回退列以時刻＋序號對應,重號即連帶排除另一列
+    const writer = stockLedgerWriter(ledgerFile, at, { seq: true })
     return {
         rows: writer.rows,
         log: (row) => {
             run.begin()
-            next = next ?? nextSeqOf(ledgerFile, at)
-            return writer.log({ seq: next++, ...row })
+            return writer.log(row)
         },
         voidRow: (row, why) => {
             appendRollbackRow(ledgerFile, row, at, { voided: why })
@@ -729,7 +668,7 @@ export async function applyEdgeStockFix(deps, plan, opt = {}) {
     const rd = strictReader('applyEdgeStockFix', opt, 'opt', APPLY_OPT_KEYS)
     const onEdgeFixed = funOf(rd, 'onEdgeFixed')
     // 處置時刻(帳列之 at、待判之登錄時刻與期限起點)於任何讀寫之前驗(同抓取套件之 applyCs12Fix):不帶時差者不得先改寫邊、到期限處才逐件失敗
-    const at = nowOf(deps, rd.read('at'))
+    const at = stockAtOf(deps, { at: rd.read('at') })
     relateHoldDeadlineOf(at) // 期限超出年份 0000～9999 者亦於寫入前拋
     const ledgerFile = ledgerFileOf(deps, rd, 'applyEdgeStockFix')
     const ledgers = edgeLedgersOf(deps, 'applyEdgeStockFix')
@@ -1015,7 +954,7 @@ export async function verifyEdgeStockChain(deps, rows) {
  * @example
  * need test in nodejs.
  *
- * const rows = readEdgeStockLedger(path.join(dirs.state, STOCK_LEDGER_FILE), { at: r.at })
+ * const rows = readEdgeStockLedger(path.join(dirs.state, 'stock-fix.jsonl'), { at: r.at })
  */
 export function readEdgeStockLedger(file, opt = {}) {
     const rd = strictReader('readEdgeStockLedger', opt, 'opt', LEDGER_OPT_KEYS)
@@ -1047,7 +986,7 @@ export function readEdgeStockLedger(file, opt = {}) {
  * @example
  * need test in nodejs.
  *
- * const rows = readEdgeStockLedger(path.join(dirs.state, STOCK_LEDGER_FILE))
+ * const rows = readEdgeStockLedger(path.join(dirs.state, 'stock-fix.jsonl'))
  * const rb = await rollbackEdgeStockFix({ stores, dirs, clock }, rows)
  * await projectAffected({ stores, dirs, clock, domain }, rb.affected)
  * console.log(rb.restored, rb.errors)
@@ -1062,7 +1001,7 @@ export async function rollbackEdgeStockFix(deps, rows, opt = {}) {
     const rd = strictReader('rollbackEdgeStockFix', opt, 'opt', ROLLBACK_OPT_KEYS)
     const onEdgeRolledBack = funOf(rd, 'onEdgeRolledBack')
     const acceptCurrent = boolOf(rd, 'acceptCurrent', false)
-    const at = nowOf(deps, rd.read('at'))
+    const at = stockAtOf(deps, { at: rd.read('at') })
     const ledgerFile = ledgerFileOf(deps, rd, 'rollbackEdgeStockFix')
     const ledgers = edgeLedgersOf(deps, 'rollbackEdgeStockFix')
 

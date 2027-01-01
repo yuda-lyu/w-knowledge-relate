@@ -8,8 +8,7 @@
 
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import { deepStore } from './tools/summarizeForTest.mjs'
-import { STOCK_LEDGER_FILE } from './tools/captureForTest.mjs'
+import { STOCK_LEDGER_FILE, deepStore } from './tools/captureForTest.mjs'
 import { tmpRoot, removeRoots } from './tools/relateTestKit.mjs'
 import { EDGE_SCENES, AGAIN, scanEdgeScene } from './tools/edgeFaultScenes.mjs'
 import { createRelateDomain } from '../src/domain/relateDomain.mjs'

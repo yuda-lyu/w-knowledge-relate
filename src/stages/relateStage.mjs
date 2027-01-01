@@ -36,7 +36,8 @@
 // 【AI 呼叫(stages/relateAiCall)】六類呼叫同一形狀:注入之 opt.callAI 收 { spec, seat, segment, shouldStop, budgetMs, acceptTruncated };
 //   回覆為陣列、逐項驗證而部分接受,故逐次給 acceptTruncated:true(截斷時救回前段完整之項)。單項之合格判準＝stages/relateChain 之 coveredItemOf。
 // 【history 浮上再驗(檢定標準 RS1／RS2／RS3)】本輪新建之邊以完整全序合併時,勝出身分之最優代表可為 history 條目;
-//   rt.admitSurfaced(checkEdge,合併時無材料而不判 RS8)不過者不升任(stores/edgeStore mergeEdge 之 admit),計 edgeSurfaceRejected。
+//   rt.admitSurfaced(checkEdge,合併時無材料而不判 RS8)有不合格者不升任(stores/edgeStore mergeEdge 之 admit),計 edgeSurfaceRejected;
+//   不適用與無從判定者不擋。
 // 【下游已處理之筆記】新衝突與內容變更觸及下游處理時刻 extractedAt 非空之筆記者另計(conflictTouchExtracted／changedTouchExtracted;
 //   extractedAt 為摘要套件筆記記錄之資料契約,由讀筆記之下游寫入)——只計數與 INFO,下游自行偵測並處置其產物。
 // 【範圍、停止條件、批量與開關】opt 所給者於建構時驗、設定所給者於本段開工前驗(任何讀寫與 AI 呼叫之前;含未啟用之段者),給了而無效即拋;
@@ -48,12 +49,8 @@
 //   輪巡(relate)、重評(reeval)、衝突核對(conflict-check)、既有邊覆核(edge-review)、型別改名(standards-fix)。手組 rt 而未給 prov 者不寫產出鏈。
 
 import isarr from 'wsemi/src/isarr.mjs'
-import { noteConsumedOf } from '../core/capturePackage.mjs'
-import { oneline, cmp } from '../core/capturePackage.mjs'
+import { noteConsumedOf, absPathOf, oneline, cmp, msOfTimeTZ, timeOrderOf, applyTaps, makeMsg, runChainOverMsgs, stdReport, stageFields, reserveOf, reserveMsOf, reservedAiCallOf, captureCallMsOf, STATUS } from '../core/capturePackage.mjs'
 import { runAiBatchStage, strictReader, boolOf, funOf } from '../core/summarizePackage.mjs'
-import { applyTaps, makeMsg, runChainOverMsgs, stdReport, stageFields } from '../core/capturePackage.mjs'
-import { reserveOf, reserveMsOf, reservedAiCallOf, captureCallMsOf } from '../core/capturePackage.mjs'
-import { STATUS } from '../core/capturePackage.mjs'
 import { relateSeatOf, relateSeatsOf } from '../core/relateSettings.mjs'
 import { RELATE_RANGE_KEYS, RELATE_STAGE_OPT_KEYS, relateRangeOf, checkOwnRange } from '../core/relateOptions.mjs'
 import { RELATE_CTX_FLAGS } from '../logContract.mjs'
@@ -81,6 +78,13 @@ import { runEdgeReviewSegment } from './edgeReviewSegment.mjs'
 
 /** 正向段之保留時間之稱呼(錯誤訊息用) */
 const FWD_RESERVE = '關聯正向段之 reserveMs'
+
+// 時刻先後之比較器(皆比毫秒,不比字面):正向池舊到新(無法解析者排最後)、反向頁較新在前(無法解析者最後)、
+//   反向對之入帳時刻舊到新(取最早者時無法解析者最後)、目標序以最早入帳時刻舊到新
+const byCreatedAtUnknownLast = timeOrderOf('createdAt', { last: true })
+const createdOrder = timeOrderOf('createdAt')
+const byAtUnknownLast = timeOrderOf('at', { last: true })
+const byOldest = timeOrderOf('oldest')
 
 /**
  * 關聯子階段(批次 AI 由摘要套件之 aiBatchStage 調度;逐項結果進動作鏈)。hook 錨點:relate.relate.{buildEdges, markDirty, persistEdges,
@@ -185,6 +189,7 @@ export function stageRelate(opt = {}) {
         ...stageFields(opt, { name: 'relate' }),
         run: async (ctx) => {
             const { stores, settings, ai, dirs, clock } = ctx.deps
+            const stateDir = absPathOf(dirs.state) // 本段與各選配段之帳、稽核與事件帳同一落點(呼叫當下定案)
             const log = ctx.log
             const domain = opt.domain || ctx.deps.domains.relate
             // 範圍、停止條件、批量與開關之生效值:全部鍵(含各選配段者)於任何讀寫與 AI 呼叫之前驗過(檔頭;core/relateOptions)
@@ -193,9 +198,14 @@ export function stageRelate(opt = {}) {
             // 保留給後段之時間(正向段;不合者於此拋,不等到讀寫之後)
             const fwdKeep = reserveMsOf(opt.reserveMs ?? ctx.deps.reserveMs, FWD_RESERVE)(ctx)
             const nowIso = clock.iso8()
-            const ledgers = openRelateLedgers(dirs.state, { stamp: clock.stamp8(), log })
+            const ledgers = openRelateLedgers(stateDir, { stamp: clock.stamp8(), log })
             const allNotes = await stores.notes.select()
             const edges0 = await stores.relations.select()
+            // 時刻無法解析者(非帶時差之時刻字串)不與有效時刻比先後(各排序與判斷站點);逐輪列出筆數,請使用者改正
+            const undated = (v) => !!v && !Number.isFinite(msOfTimeTZ(v))
+            const badNotes = allNotes.filter((n) => [n.createdAt, n.knowledgeChangedAt, n.relatedAt, n.relateRotation?.at].some(undated)).length
+            const badEdges = edges0.filter((e) => [e.createdAt, e.updatedAt].some(undated)).length
+            if (badNotes || badEdges) log.info(`關聯：時刻無法解析（非帶時差之時刻字串，不比先後）——筆記 ${badNotes} 篇、邊 ${badEdges} 條；請改為帶時差之時刻`)
             // ① 世代檢核(fail-closed)
             const mismatch = generationMismatchOf(edges0)
             if (mismatch > 0) {
@@ -209,10 +219,10 @@ export function stageRelate(opt = {}) {
             const prov = createEdgeProvenance({ stamp: ctx.stamp ?? null, nowIso: () => clock.iso8(), promptFpOf: ctx.deps.promptFpOf })
             // ②③④ 維護(早於「筆記不足 2 篇」之提前返回:清理與補帳不因無新工作而跳過)
             const edgeReviewOn = range.edgeReview
-            const m = await maintainRelations({ stores, edges: edges0, byId, ledgers, domain, stateDir: dirs.state, nowIso, log, edgeReviewOn, prov })
+            const m = await maintainRelations({ stores, edges: edges0, byId, ledgers, domain, stateDir, nowIso, log, edgeReviewOn, prov })
             const base = { typeRenamed: m.typeRenamed, typeOffList: m.typeOffList, typeOffListQueued: m.typeOffListQueued, retired: m.retired, dangling: m.dangling, changedSeen: m.changedSeen, changedTouchExtracted: m.changedTouchExtracted }
             // ⑤ 刪除、還原、撤銷之半狀態(檔頭):每輪發必看字樣;墓碑在而記錄在之篇不是本段之對象(live 以外)
-            const half = deletionHalfStatesOf(dirs.state, (id) => byId.has(id))
+            const half = deletionHalfStatesOf(stateDir, (id) => byId.has(id))
             if (half.length) log.warn(`關聯刪除或還原未完成：${half.slice(0, 10).map((x) => `${x.id}（${DELETION_HALF_STATE_LABEL[x.state]}）`).join('、')}${half.length > 10 ? `…等 ${half.length} 篇` : ''}——${RELATE_API_HINT.deletionResume}`)
             const isTomb = (id) => ledgers.tombstones.has(id)
             const live = allNotes.filter((n) => !isTomb(n.id))
@@ -241,6 +251,8 @@ export function stageRelate(opt = {}) {
             const typesVer = relationTypesVersionOf(domain)
             const rt = {
                 ledgers,
+                // 各段撤出、改寫邊時之 dirs.state(未給者各段自 ctx.deps.dirs.state 定案)
+                stateDir,
                 adj,
                 byId,
                 // 邊之產出鏈(各段寫邊時取之;手組 rt 之呼叫端未給即不寫產出鏈)
@@ -255,13 +267,13 @@ export function stageRelate(opt = {}) {
                 typesVer,
                 // 檢核雜湊之計算器(兩端 md 之材料本輪快取;衝突核對與既有邊覆核共用一份——stores/checkMaterial)
                 checkHasher: createCheckHasher({ byId, domain, typesVer }),
-                // 浮上之 history 條目再驗(檔頭【history 浮上再驗】;合併時無材料,RS8 不判)
-                admitSurfaced: (p) => checkEdge(p, gateCtxOf(domain, { hasNote: (id) => byId.has(id), locale: ctx.deps.locale })).every((x) => x.status === STATUS.PASS),
+                // 浮上之 history 條目再驗(檔頭【history 浮上再驗】;合併時無材料,RS8 不判)。只擋不合格者:不適用(如非正體語系之 RS3)不擋
+                admitSurfaced: (p) => checkEdge(p, gateCtxOf(domain, { hasNote: (id) => byId.has(id), locale: ctx.deps.locale })).every((x) => x.status !== STATUS.VIOLATION),
                 // 筆記／邊之任一端已被下游處理(各段之 conflictTouchExtracted 與 RS4／RS6 存量佇列之優先同讀此判準)
                 isExtracted,
                 touchesExtracted: (e) => isExtracted(e.from) || isExtracted(e.to),
                 createdThisRun: new Set(),
-                reproposeIds: recentReevalRetiredIds(ledgers.files.retired, Date.parse(nowIso) - REEVAL_REPROPOSE_DAYS * 86_400_000),
+                reproposeIds: recentReevalRetiredIds(ledgers.files.retired, msOfTimeTZ(nowIso) - REEVAL_REPROPOSE_DAYS * 86_400_000),
                 reverseOn: quota > 0,
                 reverseIndex: () => revIndex || (revIndex = createReverseIndex(live, { keysOf, K, excludeOf: conflictOf })),
                 // 檢定標準 RS4:啟用時正向／反向／輪巡之新衝突交衝突核對段(stages/conflictCheckSegment)
@@ -343,7 +355,7 @@ export function stageRelate(opt = {}) {
                 // relateTries 升冪(隊頭防阻塞:slug 永遠解析不過、屢次未涵蓋或批次屢敗者排隊尾——不佔名額也不丟)→ createdAt 升冪
                 pickPool: async (limit) => live
                     .filter(inPool)
-                    .sort((a, b) => (a.relateTries || 0) - (b.relateTries || 0) || cmp(String(a.createdAt), String(b.createdAt)))
+                    .sort((a, b) => (a.relateTries || 0) - (b.relateTries || 0) || byCreatedAtUnknownLast(a, b) || cmp(a.id, b.id))
                     .slice(0, limit),
                 buildPrompt: async (batch) => {
                     const candidateMap = new Map(batch.map((t) => [t.id, pickCandidates(t, live, K, { exclude: conflictOf(t.id), keysOf })]))
@@ -388,7 +400,11 @@ export function stageRelate(opt = {}) {
                     }
                     // 刪除或還原停在中途之篇(檔頭⑤):本輪不判、留帳
                     if (isTomb(p.o) || isTomb(p.n) || inPool(o)) continue
-                    if (!(String(o.relatedAt) < String(n.knowledgeChangedAt || n.createdAt || ''))) {
+                    // 先後比毫秒;任一時刻無法解析即判不出——留帳待下輪,不刪(重評後之評估時刻可解析即照判)
+                    const evaluatedMs = msOfTimeTZ(o.relatedAt)
+                    const contentMs = msOfTimeTZ(n.knowledgeChangedAt || n.createdAt)
+                    if (!Number.isFinite(evaluatedMs) || !Number.isFinite(contentMs)) continue
+                    if (!(evaluatedMs < contentMs)) {
                         drop.push(p)
                         continue
                     }
@@ -402,10 +418,12 @@ export function stageRelate(opt = {}) {
                 }
                 const order = [...groups.entries()].map(([oid, ps]) => ({
                     o: byId.get(oid),
-                    page: ps.sort((a, b) => b.score - a.score || cmp(String(byId.get(b.n)?.createdAt), String(byId.get(a.n)?.createdAt))).slice(0, K),
+                    // 頁內:分數高者先、同分較新之新筆記先(建立時刻無法解析者最後)、再依 id
+                    page: ps.sort((a, b) => b.score - a.score || createdOrder(byId.get(b.n), byId.get(a.n)) || cmp(a.n, b.n)).slice(0, K),
                     minTries: Math.min(...ps.map((x) => x.tries || 0)),
-                    oldest: ps.reduce((mm, x) => (!mm || x.at < mm ? x.at : mm), ''),
-                })).sort((a, b) => a.minTries - b.minTries || cmp(a.oldest, b.oldest) || (a.o.id < b.o.id ? -1 : 1)).slice(0, quota)
+                    // 最早之入帳時刻(比毫秒;全部無法解析者排最前)
+                    oldest: [...ps].sort(byAtUnknownLast)[0].at,
+                })).sort((a, b) => a.minTries - b.minTries || byOldest(a, b) || (a.o.id < b.o.id ? -1 : 1)).slice(0, quota)
                 const pageOf = new Map(order.map((g) => [g.o.id, g.page]))
                 const res = await runner.run({
                     items: order.map((g) => ({ note: g.o, candidates: g.page.map((p) => byId.get(p.n)), data: { _page: g.page } })),

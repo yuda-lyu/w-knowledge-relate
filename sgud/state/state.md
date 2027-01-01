@@ -22,10 +22,18 @@
 | 發布面 | 無 `.npmignore`；`npm pack --dry-run` 清單含 `sgud/` 與 `test/tools/`、不含 `CLAUDE*.md`、`tmp/`、`test/_tmp/`（`unit-relate-package` ②〈發布面〉〈打包清單〉守） |
 | 範例 | `g.mjs` 離線可執行（不連網、不呼叫真 AI），輸出與檔末 `// =>` 逐行相符，README 之 Example 含其全文（`unit-relate-package` ② 守） |
 
+## 修正輪(2027-01-02;晚於 1.0.100)
+
+- 時刻判定一律比毫秒(GEN-29)、相對路徑呼叫當下定案(GEN-30)、查不到狀態之檔不當作不存在並同名加序號(GEN-31)、啟用功能依生效值檢核(GEN-03)。
+- 投影與還原以原全文改寫(REL-21);`restoreNote`／`revertEdgeRevision` 中斷後可重跑(REL-16);理由只收字串、零寬字元不計(RS2 v2、RS3 v3);邊以單次 `replace` 寫入;`saveLedgerJson` 公開。
+- 依賴下限 `w-knowledge-capture` ^1.0.112、`w-knowledge-summarize` ^1.0.102、`wsemi` ^1.9.137;埠名抓取 142、摘要 44;行為變更見 README §19。
+- 已知缺口:同行程多實例之概念折疊以最後建立者為準(README §4,另列項);`dist/`、`docs/` 未重產(發布時自動產製)。
+
 ## 最近驗證
 
 | 日期 | 項 | 結果 |
 |---|---|---|
+| 2027-01-02 | 本輪修正與提示改走 `info` 後全套（`npm test`；Node 26.15.1） | **878 ✓、0 ✗、4 pending**；改動行之變異抽驗 215 個（全集 1183）：殺 207、等價 3、未處置 5（stages 既有行為之缺口） |
 | 2026-12-27 | 相依升至 w-knowledge-summarize ^1.0.100（章名去頭尾之全形空白）、wsemi ^1.9.128；程式與測試不變 | 整套 **808 ✓、0 ✗、4 pending** |
 | 2026-12-26 | 發布前複驗(主控)：w-knowledge-capture 升至 ^1.0.108、w-orm-lmdb 升至 ^1.0.124；`unit-settings` 補 `ptimer` 樣本；回退之中斷掃描改以關鍵動作（寫邊、附寫處置帳、建與刪標記檔）判情境有效，不以動作總數判（抓取套件新版附寫一列之檔案動作較少） | `npm test`（wsemi 1.9.127）808 passing、4 pending、0 failing；w-knowledge-extract 以本版原始碼跑整套 1692 passing、0 failing |
 | 2026-12-26 | 已回退之列不再回退、結案前以現值重判、標記檔之帳列核對、寫檔失敗逐篇隔離、未寫成者一律入帳、席位與巢狀節給錯即拋、單獨呼叫之段先驗後寫（GEN-26、REL-21、STD-29／30）後全套（`npm test`） | **808 ✓、0 ✗、4 pending**（前次 767；pending 為 `api-relate-bench-ai` 四角色）；另以未發布之 wsemi 1.9.128 跑一次：808 ✓、0 ✗、4 pending；自訂變異 75 項全殺；中斷掃描五情境（套用、回退三種交付、投影）4872 格 0 不符，同一情境對改前樹 6 案紅；合成世界 30 組（並行 1）改前改後，除回傳多空之 `skipped` 外 0 處不同；`dist/`、`docs/` 未重產 |
@@ -70,24 +78,20 @@
 
 - **時刻參數之範圍外**（帳本鐵則 12〈刻意不套〉）：不經總組裝而直接組子階段且自備不帶時差之時鐘者，段內登錄待判時才拋（可能已部分寫入）；讀本套件自寫欄位之 `Date.parse` 比較照舊；`opt.at`／時鐘為 `Z` 或毫秒寫法時邊之 `produced.at` 取本機現在（行為同前）。
 - **一次呼叫之估計之已知限制**（抓取套件 `captureCallMsOf`；README §17）：取席位之 `use`，冷卻重排使實際首家可能不同；同 id 之 `ai.extraProviders` 取第一筆（調度層取最後一筆）；調度層內建條目表自帶之逾時看不到。修前「開工門檻不含席位 `timeoutMs`」已於排程第 402 項解（改用 `captureCallMsOf`）。
-- **改寫之兩步寫入**：`writeEdge` 為 `patch` 後回讀、不符再 `replace`；重評、衝突核對、既有邊覆核、型別改名與 `revertEdgeRevision` 仍經之。中止於兩步之間者，該邊之產出鏈或沿革殘留舊鍵，下次改寫同一邊時更正；可改為一次 `replace`（回饋檔）。
 - **`onEdgeFixed` 之宿主存檔時機**（README §17）：宿主於套用返回後才存檔者，中止於其間即遺失該次之換值，本套件無從得知。
 - **RS5 開閘**（須使用者同意）：逐條覆核影子期候選帳 → 先 `'additive'` 再 `'all'`；第二席需有逐案兩回全過之席位。
 - **`模型評比.csv`** 含已不在 `w-dispatch-ai` 內建目錄之列（歷史記錄，不影響執行）；「AI 工作目錄」欄有兩種寫法（「套件外之工作目錄」「專案外之工作目錄」，抓取套件 1.0.2 起寫後者）。
 - **已知限制**（README §17 餘者）：`restoreNote` 之 `noteGate` 未注入 → WARN 原樣還原；`netGuard` 未給＝不判斷。
 - **疑似缺陷與遺留（只記，未修）**：
-  - `stages/relateStage.mjs` `admitSurfaced`：`cfg.lang` 非繁體中文時 RS3 回「不適用」，`every(status===PASS)` 恆 false，合併時浮上之沿革條目永遠不升任（預設語言不受影響）。
-  - README §9 稱「重評缺 `holds` 時判不了之邊不登錄待判（WARN）」，但 `stages/reevalSegment.mjs` 於 `reeval.perRun > 0` 缺 `holds` 即拋；`test/unit-relate-reeval.test.mjs` 有兩案之案名與斷言不一致（案名「未開 holds → WARN、下輪重評」，案內斷言開工即拋；另一案名「邊時刻 ≥ 版本」，實作為 `at > version` 才排除）。
   - `stores/reverseCandidates.mjs` `createReverseIndex`：K=1 時分數池含新筆記自身，反向段不產生任何待處理對（K≥2 才有效）。
   - `stages/conflictCheckSegment.mjs` `writeProposal` 直接讀 `rt.createdThisRun`／`rt.admitSurfaced` 無預設值；`stages/reevalSegment.mjs` `markNoteProgress`／`mwReevalApply` 對 `seg.coSelected` 為隱性依賴。
   - `ops/noteOps.mjs` `restoreNote` 預演時，`deps.noteGate` 未注入只發 WARN、不記 `refused`，預演看不出實跑缺閘之差別。
   - `stores/relateLedgers.mjs` `loadLedgerJson` 之 `quarantine:false` 於 `src/` 內無呼叫端（供下游與測試）；`stores/conflictCheckPolicy.mjs` `checkVerdictOf` 只轉呼叫 `baseVerdictOf`，JSDoc 列之 `o.conflictType` 未被讀取。
-  - 公開文字殘留：`src/standards/stockFix.mjs`（處置帳說明）與 README §13 有「四工作與宿主同一本帳」字樣；`test/unit-relate-package.test.mjs`、`unit-relate-registry.test.mjs` 之偵測樣本含宿主本地目錄名（偵測用，非殘留）；部分測試註解仍帶審計代號（如 `unit-relate-conflictcheck`、`unit-relate-delete`、`unit-relate-stage` 之「終審 D…」）。
   - 規則 GEN-19／22 之橋接死轉出無自動守門案（`test/tools/captureForTest.mjs`、`summarizeForTest.mjs` 所轉出之 74 名皆有使用者，為人工盤點）。
   - 規則 GEN-01 限定「彙整」之用法與 `src/logContract.mjs` 等處一般動詞用法不符（無守門）。
 - **`sgud/`** 於 2026-11-02 改為套件角度：宿主專屬之規則、流程與經驗已移出（缺號見 `../rule/rulebook.md`〈已移出〉、`../proc/process.md`〈已移出〉）。
 
-- **邊之產出鏈之已知限制**（REL-19／README §17）：輪巡（規格未列）記為 `relate`；還原類（規格未列）原樣放回者帶撤出前之產出鏈、確定性修正或使用者新理由者追加 `standards-fix`；撤回判不了改寫前之產出鏈者（舊帳列且現行邊不符判準）不動產出鏈並於回傳帶原因字樣，歷史滿 50 筆後之改寫已捨去最舊一筆而退一筆時捨去數不減；`promptFp` 為「內建題組＋現行詞彙」之提示詞版本（不含 `cfg.prompts` 之覆寫；經 UMD `dist` 取用時內建題組不隨包而省略）；`provider` 空字串者不寫產出鏈；`produced` 鍵集縮減或歷史滿額輪替時 `writeEdge` 回讀不符而走 `replace`（兩次寫入，各為單次交易；同 `history` 變短之既有路徑。中止於其間者理由已是新值而產出鏈殘留舊鍵——存量處置已改為單次 `replace`，其餘寫入處未改，見〈已知缺口〉之〈改寫之兩步寫入〉）。
+- **邊之產出鏈之已知限制**（REL-19／README §17）：輪巡（規格未列）記為 `relate`；還原類（規格未列）原樣放回者帶撤出前之產出鏈、確定性修正或使用者新理由者追加 `standards-fix`；撤回判不了改寫前之產出鏈者（舊帳列且現行邊不符判準）不動產出鏈並於回傳帶原因字樣，歷史滿 50 筆後之改寫已捨去最舊一筆而退一筆時捨去數不減；`promptFp` 為「內建題組＋現行詞彙」之提示詞版本（不含 `cfg.prompts` 之覆寫；經 UMD `dist` 取用時內建題組不隨包而省略）；`provider` 空字串者不寫產出鏈。
 
 ## 瀏覽器之啟動改經 w-playwright(2026-11-13,主控;排程第 442 項)
 

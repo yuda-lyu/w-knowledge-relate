@@ -47,12 +47,37 @@ describe('unit-relate-standards', function() {
             assert.equal(reasonFormProblem('同屬量化交易且兩篇皆以十二減一月動量建構組合', ctx.vague), '')
         })
 
+        it('RS2:零寬字元(U+200B 至 U+200D、U+2060)不計有效字數;夾零寬字元之佔位字仍認得', () => {
+            for (const code of [0x200B, 0x200C, 0x200D, 0x2060]) {
+                const z = String.fromCharCode(code)
+                const name = `U+${code.toString(16).toUpperCase()}`
+                assert.equal(reasonFormProblem(`甲說${z.repeat(20)}`), '去空泛片語與標點後只剩 2 字（須 ≥10）', name)
+                assert.match(reasonFormProblem(`佔${z}位`), /^佔位理由/, name)
+                assert.equal(by(checkEdge(E({ reason: `理由${z.repeat(8)}` }), ctx), 'RS2').status, 'violation', name)
+                assert.equal(reasonFormProblem(`兩篇皆以十二${z}減一月動量建構組合`), '', `${name}:字數夠者照過`)
+            }
+        })
+
+        it('RS3:網址緊接之中文照檢(網址止於英數字後之中文字)', () => {
+            const reason = '詳見https://example.com/a的甲说轨道稳定性与观测结果'
+            assert.equal(by(checkEdge(E({ reason }), ctx), 'RS3').status, 'violation')
+            assert.equal(by(checkEdge(E({ reason: '詳見https://example.com/a的甲說軌道穩定性與觀測結果' }), ctx), 'RS3').status, 'pass')
+        })
+
+        it('RS8:科學記號與超出雙精度之整數照原值比', () => {
+            const rs8 = (reason, material) => by(checkEdge(E({ reason }), { ...ctx, materialOf: (id) => (id === 'a' ? material : '無') }), 'RS8').status
+            const sci = '兩篇皆以磁場強度 1.5e3 高斯之觀測量比較'
+            assert.deepEqual([rs8(sci, '磁場強度 1500 高斯'), rs8(sci, '磁場強度 15 高斯')], ['pass', 'violation'])
+            const big = '兩篇皆以樣本數 12345678901234567 之觀測量比較'
+            assert.deepEqual([rs8(big, '樣本數 12345678901234567'), rs8(big, '樣本數 12345678901234568')], ['pass', 'violation'])
+        })
+
         it('RS3:理由或 history 之簡體 → 不合格', () => {
             assert.equal(by(checkEdge(E({ reason: '两篇都用动量因子建构组合并扣除成本' }), ctx), 'RS3').status, 'violation')
             assert.match(by(checkEdge(E({ history: [{ reason: '旧理由之后续' }] }), ctx), 'RS3').detail, /history\[0\]/)
         })
 
-        it('RS3 v2:[[連結]] 與網址不檢(與 SS3／ES3／CS12 同一規則);納入閘與存量修正皆不轉連結、只轉其餘違規處', () => {
+        it('RS3:[[連結]] 與網址不檢(與 SS3／ES3／CS12 同一規則);納入閘與存量修正皆不轉連結、只轉其餘違規處', () => {
             const linked = '兩篇皆以十二減一月動量建構組合，見 [[动量因子-简体slug]] 與 https://x.com/数据'
             assert.equal(by(checkEdge(E({ reason: linked }), ctx), 'RS3').status, 'pass')
             assert.equal(by(checkEdge(E({ history: [{ reason: `舊理由，見 [[旧-slug]]` }] }), ctx), 'RS3').status, 'pass')
@@ -74,7 +99,7 @@ describe('unit-relate-standards', function() {
             assert.equal(called, 0)
         })
 
-        it('資訊項 edgeInfoOf(不算邊本身之違反;審查 A-B12、B-M16、A-B21):history 條目之 RS1 型別／RS2 形式／RS8 數字(材料可得者)、理由之句界截短;邊本身之判定不受 history 之 RS1／RS2／RS8 影響', () => {
+        it('資訊項 edgeInfoOf(不算邊本身之違反):history 條目之 RS1 型別／RS2 形式／RS8 數字(材料可得者)、理由之句界截短;邊本身之判定不受 history 之 RS1／RS2／RS8 影響', () => {
             const e = E({ reasonCut: 236, history: [{ from: 'b', to: 'a', type: '舊型別', reason: '同上', createdAt: 'x' }, { from: 'a', to: 'b', type: '互補搭配', reason: '兩篇皆以 24 個月回看期建構動量組合', createdAt: 'y' }] })
             const info = edgeInfoOf(e, ctx)
             assert.deepEqual(info.map((x) => [x.std, x.kind]), [['RS1', 'history'], ['RS2', 'history'], ['RS8', 'history'], ['RS2', 'cut']])

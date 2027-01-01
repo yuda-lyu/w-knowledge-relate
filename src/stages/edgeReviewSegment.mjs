@@ -42,7 +42,7 @@
 
 import isobj from 'wsemi/src/isobj.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
-import { oneline, cutAtChar, reserveOf, reserveMsOf, reservedAiCallOf, captureCallMsOf, STATUS, putHold, resolveHold, listHolds, pipelineDueOf } from '../core/capturePackage.mjs'
+import { oneline, cutAtChar, reserveOf, reserveMsOf, reservedAiCallOf, captureCallMsOf, STATUS, putHold, resolveHold, listHolds, pipelineDueOf, absPathOf } from '../core/capturePackage.mjs'
 import { relateFeatureProblems, relateSeatsOf } from '../core/relateSettings.mjs'
 import { relateRangeOf } from '../core/relateOptions.mjs'
 import { panelSeats, PANEL_WHY_LABELS, settingsSection } from '../core/summarizePackage.mjs'
@@ -121,7 +121,7 @@ export async function runEdgeReviewSegment(o) {
     const finishBy = settingsSection('runEdgeReviewSegment', settings, 'relate.standards.edgeReview')?.deadline
     const { stores, clock } = ctx.deps
     const nowIso = () => clock.iso8()
-    const stateDir = ctx.deps.dirs.state
+    const stateDir = absPathOf(rt.stateDir ?? ctx.deps.dirs.state)
     const seats = settingsSection('runEdgeReviewSegment', settings, 'relate.standards.ai') ?? {}
     const det = { rs6Holds: 0, rs6SourceResolved: 0, rs6Stock: 0, rs6Checked: 0, rs6Kept: 0, rs6ReasonFixed: 0, rs6StdFixed: 0, rs6Retyped: 0, rs6Upgraded: 0, rs6Retired: 0, rs6StdRetired: 0, rs6TypeSplit: 0, rs6Undetermined: 0, rs6Quarantined: 0, rs6Retry: 0, rs6StdRejected: 0, rs6Stale: 0, rs6Third: 0, rs6Deferred: false, rs6Aborted: false, rs6Stopped: false, rs6MdMissing: 0, rs6Pending: 0, rs6Done: 0, rs6Total: 0, edgesChanged: 0, conflicts: 0, conflictTouchExtracted: 0 }
     // 完成期限(檔頭【進度與完成期限】):給了才帶出,外部巡檢據以判趕不上／逾期
@@ -164,7 +164,7 @@ export async function runEdgeReviewSegment(o) {
         if (!retiredLast) retiredLast = retiredEdgesOf(readEdgeAudit(stateDir))
         return retiredLast.get(id)?.reason === 'rs6-quarantine'
     }
-    for (const h of await listHolds(stores.holds, { status: 'open', std: RS6.std })) {
+    for (const h of await listHolds(stores.holds, { status: 'open', std: RS6.std }, { onUndated: (l) => log.info(`關聯待判（${RS6.std}）：${l.length} 筆登錄之時刻無法解析（不比先後）`) })) {
         const cur = await stores.relations.get(h.oid)
         if (!cur) {
             if (!quarantined(h.oid)) await resolveH(h, '邊已撤出')

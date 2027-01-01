@@ -13,8 +13,8 @@
 
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import { STOCK_LEDGER_FILE } from './tools/captureForTest.mjs'
-import { deepStore, withFault, writeMd } from './tools/summarizeForTest.mjs'
+import { STOCK_LEDGER_FILE, deepStore, withFault } from './tools/captureForTest.mjs'
+import { writeMd } from './tools/summarizeForTest.mjs'
 import { tmpRoot, removeRoots } from './tools/relateTestKit.mjs'
 import { EDGE_SCENES, PROJECT_SCENE, AGAIN, scanEdgeScene } from './tools/edgeFaultScenes.mjs'
 import { readJsonlRows, stockLedgerWriter } from '../src/core/capturePackage.mjs'

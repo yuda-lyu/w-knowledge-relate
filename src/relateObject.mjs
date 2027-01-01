@@ -88,7 +88,8 @@ function relateOptOf(opt) {
  *   「衝突核對 N 條（…）」(有核對才附)｜「輪巡 N 篇（新邊 N；用盡 N／N 篇）」(有輪巡或用盡才附)｜「既有邊覆核 N 條（…；進度 N／N）」(有覆核才附)
  *
  * @param {Object} reports 輸入子階段名 → report 之對照物件
- * @returns {String} 回傳摘要字串；缺 relate 之 detail(或 reports 非物件)時回 ''(由 summaryOf 退用通用摘要)
+ * @returns {String} 回傳摘要字串；relate 子階段沒有結果(缺 detail、停用或中止而未開工——detail 無 targets)或 reports 非物件時回 ''
+ *   (由 summaryOf 退用通用摘要)
  * @example
  * let reports = {
  *     relate: { stats: { aiCalls: 2 }, detail: { targets: 2, edges: 3, conflicts: 1, reTargets: 1 } },
@@ -107,7 +108,7 @@ export function relateSummaryOf(reports) {
     const r = reports.relate?.detail
     const p = reports.project?.detail
     const unprojected = (p?.failed || 0) + (p?.frontMissing || 0) + (p?.mdChanged || 0) + (p?.writeFailed || 0)
-    if (!r) return ''
+    if (r?.targets === undefined) return ''
     return `處理 ${r.targets}、關聯 ${r.edges} 條、衝突 ${r.conflicts} 組（AI ${reports.relate.stats.aiCalls} 次）` +
         (r.reTargets > 0 ? `｜重判 ${r.reTargets} 篇` : '') +
         (r.reverseTargets > 0 ? `｜反向 ${r.reverseTargets} 篇 ${r.reverseEdges || 0} 條` : '') +

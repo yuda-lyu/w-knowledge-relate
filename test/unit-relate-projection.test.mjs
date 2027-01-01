@@ -6,23 +6,27 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import { readMd, mdText, sectionOf } from '../src/core/summarizePackage.mjs'
+import { readMd, sectionOf } from '../src/core/summarizePackage.mjs'
 import { readJsonlRows } from '../src/core/capturePackage.mjs'
 import { genClockTZ, recLog, removeRoots } from './tools/captureForTest.mjs'
 import { tmpRoot } from './tools/relateTestKit.mjs'
 import { createRelateDomain } from '../src/domain/relateDomain.mjs'
 import { makeEdge, typeRankOf } from '../src/stores/edgeStore.mjs'
 import { renderRelationSections, projectNote, projectText, sectionsHashOf, RELATE_SECTION_TITLES } from '../src/stores/noteProjection.mjs'
+import { readArchive, openDeletions } from '../src/stores/deletions.mjs'
 // 摘要套件之非內容章表(跨套件之契約)經測試專用之橋接取得
-import { NON_CONTENT_SECTIONS, writeMd } from './tools/summarizeForTest.mjs'
-import { loadLedgerJson, createDirtyLedger, createReverseLedger, createRelateState, createTombstones, indexDirtyOf, appendAudit, readAuditRows, openRelateLedgers, ledgerCorruptTextOf, LEDGER_FILES } from '../src/stores/relateLedgers.mjs'
+import { NON_CONTENT_SECTIONS, writeMd, mdText } from './tools/summarizeForTest.mjs'
+import * as ledgerModule from '../src/stores/relateLedgers.mjs'
+import { loadLedgerJson, createDirtyLedger, createReverseLedger, createRelateState, createTombstones, indexDirtyOf, appendAudit, readAuditRows, openRelateLedgers, ledgerCorruptTextOf, LEDGER_FILES, recentReevalRetiredIds } from '../src/stores/relateLedgers.mjs'
 
 let TMP = ''
 const VOCAB ={ relationTypes: ['前置概念', '延伸深化', '互補搭配', '衝突或反例', '實作範例'], conflictType: '衝突或反例', fallbackType: '互補搭配' }
 const cfg = { rank: typeRankOf(VOCAB), conflictType: VOCAB.conflictType }
 const TITLES = { n1: '筆記一', n2: '筆記二', n3: '筆記三', n4: '筆記四' }
 const titleOf = (id) => TITLES[id] || ''
-const E = (from, to, type, at, reason = `${from}→${to}`) => makeEdge({ from, to, type, reason, nowIso: at })
+/** 該日零時之帶時差時刻(邊之時刻比實際先後,無時差者無法比) */
+const day = (d) => `${d}T00:00:00+08:00`
+const E = (from, to, type, at, reason = `${from}→${to}`) => makeEdge({ from, to, type, reason, nowIso: day(at) })
 const note = (id, extra = {}) => {
     const file = `${TMP}/${id}.md`
     writeMd(file, { title: TITLES[id], slug: id, type: 'note', ...(extra.front || {}) }, extra.body || `# ${TITLES[id]}\n\n## 核心知識\n\n- 要點`)
@@ -51,7 +55,7 @@ describe('unit-relate-projection', function() {
             '- [互補搭配] → [[n2]] 筆記二：n1→n2',
         ])
         assert.deepEqual(r.conflictLines, ['- 與 [[n4]] 筆記四：n4 說 X、n1 說 Y'])
-        assert.deepEqual([r.related, r.conflicts, r.relatedAt], [['n2', 'n3', 'n3x', 'n4'], ['n4'], '2026-10-03'])
+        assert.deepEqual([r.related, r.conflicts, r.relatedAt], [['n2', 'n3', 'n3x', 'n4'], ['n4'], day('2026-10-03')])
     })
 
     it('renderRelationSections:兩章之標題與理由為單行(換行、Tab、全形空格與連續空白壓成一個空格、去頭尾);數字照印、null 與未給為空字串、250 字不截', () => {
@@ -59,11 +63,11 @@ describe('unit-relate-projection', function() {
         const TS = { x1: ' 標題\n## 假章\t甲　乙 ', x2: 2026, x3: null, x4: L }
         const C = VOCAB.conflictType
         const edges = [
-            { id: 'e1', from: 'n1', to: 'x1', type: C, reason: '理由\r\n- 假項  丙 ', createdAt: '2026-10-04' },
-            { id: 'e2', from: 'n1', to: 'x2', type: C, reason: 37, createdAt: '2026-10-03' },
-            { id: 'e3', from: 'n1', to: 'x3', type: C, reason: null, createdAt: '2026-10-02' },
-            { id: 'e4', from: 'n1', to: 'x4', type: C, reason: L, createdAt: '2026-10-01' },
-            { id: 'e5', from: 'n1', to: 'x5', type: C, createdAt: '2026-09-30' },
+            { id: 'e1', from: 'n1', to: 'x1', type: C, reason: '理由\r\n- 假項  丙 ', createdAt: day('2026-10-04') },
+            { id: 'e2', from: 'n1', to: 'x2', type: C, reason: 37, createdAt: day('2026-10-03') },
+            { id: 'e3', from: 'n1', to: 'x3', type: C, reason: null, createdAt: day('2026-10-02') },
+            { id: 'e4', from: 'n1', to: 'x4', type: C, reason: L, createdAt: day('2026-10-01') },
+            { id: 'e5', from: 'n1', to: 'x5', type: C, createdAt: day('2026-09-30') },
         ]
         const r = renderRelationSections('n1', edges, (id) => TS[id], cfg)
         const tails = ['[[x1]] 標題 ## 假章 甲 乙：理由 - 假項 丙', '[[x2]] 2026：37', '[[x3]] ：', `[[x4]] ${L}：${L}`, '[[x5]] ：']
@@ -140,7 +144,7 @@ describe('unit-relate-projection', function() {
         assert.deepEqual([r1.ok, r1.changed, r1.degree, r1.manual], [true, true, 2, false])
         const md = readMd(n.file)
         assert.equal(r1.projHash, sectionsHashOf(md.body), '回傳之 projHash＝寫出後兩章之雜湊')
-        assert.deepEqual([md.front.related, md.front.conflicts, md.front.related_at], [['n2', 'n3'], ['n2'], '2026-10-02'])
+        assert.deepEqual([md.front.related, md.front.conflicts, md.front.related_at], [['n2', 'n3'], ['n2'], day('2026-10-02')])
         assert.equal((md.body.match(/^## 關聯$/gm) || []).length, 1, '重複章已清')
         assert.match(md.body, /## 核心知識\n\n- 要點\n\n## 關聯\n\n- \[衝突或反例\] ← \[\[n2\]\] 筆記二：理由\n- \[前置概念\] → \[\[n3\]\] 筆記三：n1→n3\n\n## ⚠ 衝突與反例\n\n- 與 \[\[n2\]\] 筆記二：理由\s*$/)
         assert.ok(!md.body.includes('舊'), '舊投影殘留全清')
@@ -185,6 +189,35 @@ describe('unit-relate-projection', function() {
         assert.equal(r2.projHash, r1.projHash)
         writeMd(n.file, md.front, `${md.body}\n- 再改`)
         assert.equal(projectNote(n, edges, titleOf, { ...cfg, manualDir }).manual, false, '記錄無 projHash(首次)不判手改')
+    })
+
+    it('寫入失敗之說明(skip writeFailed):拋出值非 Error 者(null、空訊息)記固定字樣 unknown error,不記成空白或 [object Object];帶代碼之 Error 照舊', () => {
+        const n = note('n3')
+        const edges = [E('n3', 'n1', '前置概念', '2026-10-01')]
+        const r1 = projectNote(n, edges, titleOf, cfg)
+        const md = readMd(n.file)
+        writeMd(n.file, md.front, `${md.body}\n- [互補搭配] → [[手加]] 手加:使用者自己加的一行`)
+        const raw = fs.readFileSync(n.file)
+        const manualDir = `${TMP}/state/${LEDGER_FILES.manual}-whyfail`
+        const copy = fs.copyFileSync
+        const whyOf = (thrown) => {
+            // 另存原檔於覆寫前為之:其拋錯即本篇寫入失敗
+            fs.copyFileSync = () => {
+                throw thrown
+            }
+            try {
+                const r = projectNote({ ...n, projHash: r1.projHash }, edges, titleOf, { ...cfg, manualDir, stamp: 's' })
+                assert.deepEqual([r.ok, r.skip], [false, 'writeFailed'])
+                return r.why
+            }
+            finally {
+                fs.copyFileSync = copy
+            }
+        }
+        assert.equal(whyOf(null), 'unknown error')
+        assert.equal(whyOf({ message: '' }), 'unknown error')
+        assert.equal(whyOf(Object.assign(new Error('operation not permitted'), { code: 'EPERM' })), 'EPERM：operation not permitted')
+        assert.ok(fs.readFileSync(n.file).equals(raw), '寫入失敗:原檔不動')
     })
 
     it('手改偵測之雜湊含全部同名章:投影後使用者另加第二個「## 關聯」、或第二個同名章被改 → 判手改,另存原檔再覆寫;第二個同名章未改 → 不判手改', () => {
@@ -268,18 +301,29 @@ describe('unit-relate-projection', function() {
         const warn = []
         const a = createDirtyLedger(f, { stamp: 'S2', onCorrupt: (i) => warn.push(i) })
         assert.deepEqual([a.size(), fs.existsSync(`${f}.corrupt-S2`), fs.existsSync(f), warn[0].error, warn[0].movedTo], [0, true, false, '結構應為 { ids:[筆記 id] }', `${f}.corrupt-S2`])
-        // 隔離失敗:隔離檔名被同名目錄佔住 → rename 失敗;非關鍵帳如實回報(movedTo null、quarantineError)、以空帳續行,壞檔仍在原位
+        // 隔離失敗:改名被拒(壞檔正被他程式開著)；非關鍵帳如實回報(movedTo null、quarantineError)、以空帳續行,壞檔仍在原位
+        const locked = (fn) => {
+            const real = fs.renameSync
+            fs.renameSync = (from, to) => {
+                if (/\.corrupt-/.test(String(to))) throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' })
+                return real(from, to)
+            }
+            try {
+                return fn()
+            }
+            finally {
+                fs.renameSync = real
+            }
+        }
         fs.writeFileSync(f, '{壞', 'utf8')
-        fs.mkdirSync(`${f}.corrupt-S3`, { recursive: true })
         const warn2 = []
-        const b = createDirtyLedger(f, { stamp: 'S3', onCorrupt: (i) => warn2.push(i) })
+        const b = locked(() => createDirtyLedger(f, { stamp: 'S3', onCorrupt: (i) => warn2.push(i) }))
         assert.deepEqual([b.size(), warn2.length, warn2[0].movedTo, typeof warn2[0].quarantineError, fs.readFileSync(f, 'utf8')], [0, 1, null, 'string', '{壞'])
         assert.ok(warn2[0].quarantineError.length > 0, '隔離失敗之原因')
         // 墓碑為關鍵帳:壞而無法隔離即拒寫(不以空帳續行——否則已刪之筆記會被重新收件)
         const t = `${dir}/${LEDGER_FILES.tombstones}`
         fs.writeFileSync(t, '{"ids":[]}', 'utf8')
-        fs.mkdirSync(`${t}.corrupt-S4`, { recursive: true })
-        assert.throws(() => createTombstones(t, { stamp: 'S4' }), /^Error: 關聯帳檔損壞且無法隔離（relate-tombstones\.json：結構應為 \{ ids:\{ 筆記 id:時刻 \} \}；隔離失敗：.+）——拒寫$/)
+        assert.throws(() => locked(() => createTombstones(t, { stamp: 'S4' })), /^Error: 關聯帳檔損壞且無法隔離（relate-tombstones\.json：結構應為 \{ ids:\{ 筆記 id:時刻 \} \}；隔離失敗：.+）——拒寫$/)
         assert.equal(fs.readFileSync(t, 'utf8'), '{"ids":[]}', '拒寫後壞檔原樣')
         // 唯讀讀法(quarantine:false;預演、掃描、預覽、驗證與下游套件之純讀入口):壞檔不改名、不拋(關鍵帳亦然),只回報 { movedTo:null, readOnly:true }
         const warn3 = []
@@ -291,10 +335,9 @@ describe('unit-relate-projection', function() {
         // 開帳之告警字樣(ledgerCorruptTextOf;給 log 而未給 onCorrupt 者用之):已隔離附隔離檔名;隔離失敗明寫原因與壞檔仍在原位
         const log = recLog()
         const lines = log.lines
-        openRelateLedgers(dir, { stamp: 'S3', log }) // 隔離檔名仍被目錄佔住 → 隔離失敗之形
+        locked(() => openRelateLedgers(dir, { stamp: 'S3', log })) // 改名仍被拒 → 隔離失敗之形
         assert.equal(lines.length, 1, lines.join('\n'))
         assert.match(lines[0], /^WARN 關聯帳檔損壞：relate-dirty\.json（.+），隔離失敗：.+（壞檔仍在原位，下次寫入會覆寫——請先手動移走）；以空帳續跑——可用 projectAll（opt\.all）全庫重投補回$/)
-        fs.rmSync(`${f}.corrupt-S3`, { recursive: true, force: true })
         openRelateLedgers(dir, { stamp: 'S6', log })
         assert.match(lines[1], /^WARN 關聯帳檔損壞：relate-dirty\.json（.+），已隔離為 relate-dirty\.json\.corrupt-S6；以空帳續跑——可用 projectAll（opt\.all）全庫重投補回$/)
         assert.equal(ledgerCorruptTextOf({ file: '/s/relate-dirty.json', movedTo: '/s/relate-dirty.json.corrupt-1', error: 'Unexpected token' }), '關聯帳檔損壞：relate-dirty.json（Unexpected token），已隔離為 relate-dirty.json.corrupt-1；以空帳續跑——可用 projectAll（opt.all）全庫重投補回')
@@ -312,6 +355,136 @@ describe('unit-relate-projection', function() {
         appendAudit(r, { reason: 'r1', edge: { id: 'e1' } })
         assert.deepEqual(readAuditRows(r).map((x) => x.reason), ['r0', 'r1'])
         assert.equal(fs.readFileSync(r, 'utf8').split('\n').length, 4, '半行、新列各自一行')
+    })
+
+    it('帳檔與封存之讀法:檔首有 BOM 之合法 JSON 照讀、不隔離;上層是檔案視同缺檔;讀不到與毀損之訊息為固定詞彙,不帶內容片段與完整路徑', () => {
+        const dir = `${TMP}/state-read`
+        fs.mkdirSync(dir, { recursive: true })
+        const bom = (v) => `${String.fromCharCode(0xFEFF)}${JSON.stringify(v)}`
+        const f = `${dir}/${LEDGER_FILES.dirty}`
+        fs.writeFileSync(f, bom({ ids: ['n1'] }), 'utf8')
+        const warn = []
+        assert.deepEqual([createDirtyLedger(f, { onCorrupt: (i) => warn.push(i) }).ids(), warn, fs.readdirSync(dir)], [['n1'], [], [LEDGER_FILES.dirty]])
+        const arc = `${dir}/n1.json`
+        fs.writeFileSync(arc, bom({ record: { id: 'n1' }, edges: [] }), 'utf8')
+        assert.deepEqual(readArchive(arc).record, { id: 'n1' })
+        assert.deepEqual([loadLedgerJson(`${arc}/x.json`), readArchive(`${arc}/x.json`)], [null, null], '上層是檔案＝缺檔')
+        // 毀損:訊息不帶檔案內容
+        const secret = '{"token":"PW-SECRET-123" '
+        fs.writeFileSync(f, secret, 'utf8')
+        fs.writeFileSync(arc, secret, 'utf8')
+        const seen = []
+        loadLedgerJson(f, { quarantine: false, onCorrupt: (i) => seen.push(i.error) })
+        assert.equal(seen.length, 1)
+        assert.ok(!seen[0].includes('SECRET') && seen[0].length > 0, seen[0])
+        assert.throws(() => readArchive(arc), (e) => /^封存損壞（n1\.json）：/.test(e.message) && !e.message.includes('SECRET'))
+        // 讀不到與改名失敗:訊息不帶完整路徑
+        const busy = (op, fn) => {
+            const real = fs[op]
+            fs[op] = (p, ...a) => {
+                if (String(p).includes('state-read')) throw Object.assign(new Error(`EBUSY: resource busy or locked, ${op} '${p}'`), { code: 'EBUSY' })
+                return real(p, ...a)
+            }
+            try {
+                return fn()
+            }
+            finally {
+                fs[op] = real
+            }
+        }
+        const clean = (m, head) => m.startsWith(head) && /EBUSY/.test(m) && !m.includes('state-read')
+        busy('readFileSync', () => {
+            assert.throws(() => loadLedgerJson(f), (e) => clean(e.message, `關聯帳檔讀取失敗（${LEDGER_FILES.dirty}）：`), '讀不到即拋')
+            assert.throws(() => readArchive(arc), (e) => clean(e.message, '封存讀取失敗（n1.json）：'))
+        })
+        const moved = []
+        busy('renameSync', () => loadLedgerJson(f, { onCorrupt: (i) => moved.push(i) }))
+        assert.deepEqual([moved.length, moved[0].movedTo], [1, null])
+        assert.ok(/EBUSY/.test(moved[0].quarantineError) && !moved[0].quarantineError.includes('state-read'), moved[0].quarantineError)
+        assert.equal(fs.readFileSync(f, 'utf8'), secret, '壞檔仍在原位')
+        // 解析失敗者不再呼叫形狀檢查(原因保留為解析之錯);形狀檢查自身拋錯者同視為毀損
+        let shaped = 0
+        const why = []
+        const countShape = () => {
+            shaped++
+            return '形狀不合'
+        }
+        const throwShape = () => {
+            throw new Error('形狀檢查失敗')
+        }
+        loadLedgerJson(f, { quarantine: false, shape: countShape, onCorrupt: (i) => why.push(i.error) })
+        fs.writeFileSync(f, '{"ids":[]}', 'utf8')
+        const got = loadLedgerJson(f, { quarantine: false, shape: throwShape, onCorrupt: (i) => why.push(i.error) })
+        assert.deepEqual([shaped, why.length, why[0] !== '形狀不合' && why[0].length > 0, why[1], got], [0, 2, true, '形狀檢查失敗', null])
+        // 隔離之目標名查不到有無(權限)→ 不改名、原因寫入 quarantineError
+        fs.writeFileSync(f, secret, 'utf8')
+        const held = []
+        const real = { statSync: fs.statSync, lstatSync: fs.lstatSync }
+        for (const op of Object.keys(real)) {
+            fs[op] = (p, ...a) => {
+                if (String(p).includes('.corrupt-')) throw Object.assign(new Error(`EPERM: ${op} '${p}'`), { code: 'EPERM' })
+                return real[op](p, ...a)
+            }
+        }
+        try {
+            loadLedgerJson(f, { stamp: 'S9', onCorrupt: (i) => held.push(i) })
+        }
+        finally {
+            Object.assign(fs, real)
+        }
+        assert.deepEqual([held.length, held[0].movedTo, /EPERM/.test(held[0].quarantineError), held[0].quarantineError.includes('state-read'), fs.readFileSync(f, 'utf8')], [1, null, true, false, secret], held[0].quarantineError)
+    })
+
+    it('近期重評撤出之邊:撤出時刻恰在起算時刻者計入', () => {
+        const dir = `${TMP}/state-recent`
+        fs.mkdirSync(dir, { recursive: true })
+        const r = `${dir}/${LEDGER_FILES.retired}`
+        const AT = '2026-11-01T00:00:00+08:00'
+        appendAudit(r, { at: AT, reason: 'reeval-retire', edge: { id: 'e1' } })
+        assert.deepEqual([[...recentReevalRetiredIds(r, Date.parse(AT))], [...recentReevalRetiredIds(r, Date.parse(AT) + 1)]], [['e1'], []])
+    })
+
+    it('墓碑以任何字串為筆記 id 皆照記(含 __proto__、constructor):查詢、清單、落檔、重開與移除', () => {
+        const dir = `${TMP}/tomb-keys`
+        fs.mkdirSync(dir, { recursive: true })
+        const f = `${dir}/${LEDGER_FILES.tombstones}`
+        const AT = '2026-11-01T00:00:00+08:00'
+        const t = createTombstones(f)
+        assert.deepEqual([t.has('__proto__'), t.has('constructor')], [false, false])
+        for (const id of ['__proto__', 'constructor', 'toString']) t.add(id, AT, `移除 ${id}`)
+        for (const x of [t, createTombstones(f)]) {
+            assert.deepEqual(x.ids(), ['__proto__', 'constructor', 'toString'])
+            assert.deepEqual([x.has('__proto__'), x.reasonOf('__proto__'), x.at('constructor'), x.has('valueOf'), x.reasonOf('valueOf')], [true, '移除 __proto__', AT, false, ''])
+        }
+        assert.equal(openDeletions(dir).reasonOf('__proto__'), '移除 __proto__')
+        t.remove('__proto__')
+        assert.deepEqual(createTombstones(f).ids(), ['constructor', 'toString'])
+    })
+
+    it('寫帳檔:null 即刪(缺檔亦可);可表為 JSON 者原子寫入,pretty 縮排 2 並換行;不能表為 JSON 者拋固定訊息而既有之檔不變', () => {
+        const dir = `${TMP}/state-save`
+        fs.mkdirSync(dir, { recursive: true })
+        const f = `${dir}/x.json`
+        const save = (v, o) => ledgerModule.saveLedgerJson(f, v, o)
+        save({ a: 1, b: ['甲'] })
+        assert.equal(fs.readFileSync(f, 'utf8'), '{"a":1,"b":["甲"]}')
+        save({ a: 1 }, { pretty: true })
+        assert.equal(fs.readFileSync(f, 'utf8'), '{\n  "a": 1\n}\n')
+        const circular = {}
+        circular.self = circular
+        const boom = new Error('toJSON 失敗')
+        for (const [name, bad, cause] of [['undefined', undefined, false], ['函數', () => 1, false], ['BigInt', { n: 1n }, true], ['循環參照', circular, true], ['toJSON 拋錯', {
+            toJSON: () => {
+                throw boom
+            }
+        }, true]]) {
+            assert.throws(() => save(bad), (e) => e.message === 'invalid data: must be a JSON-serializable value' && (cause ? e.cause instanceof Error : e.cause === undefined), name)
+            assert.equal(fs.readFileSync(f, 'utf8'), '{\n  "a": 1\n}\n', name)
+        }
+        assert.deepEqual(fs.readdirSync(dir), ['x.json'], '無殘留暫存檔')
+        save(null)
+        save(null)
+        assert.deepEqual(fs.readdirSync(dir), [])
     })
 
     it('反向待處理帳、狀態、墓碑、稽核:去重、bump 只增 tries、條件移除;indexDirty 旗標;墓碑增刪;稽核逐行 append', () => {
@@ -369,6 +542,20 @@ describe('unit-relate-projection', function() {
         assert.equal(p.projHash, sectionsHashOf(p.body))
     })
 
+    it('投影只改自己寫的屬性鍵:使用者自加之屬性(中文鍵、連字號鍵、清單、註解)逐行原樣保留,投影冪等', () => {
+        const file = `${TMP}/note-front.md`
+        const own = ['標籤: 甲', 'reading-status: 讀完', 'aliases:', '  - 別名一', '  - 別名二', '# 使用者之註解']
+        fs.writeFileSync(file, ['---', 'title: "筆記一"', 'slug: "n1"', ...own, 'related: ["舊殘留"]', '---', '', '# 筆記一', '', '## 核心知識', '', '- 要點', ''].join('\n'), 'utf8')
+        const edges = [E('n1', 'n2', '互補搭配', '2026-10-01', '理由甲')]
+        const r1 = projectNote({ id: 'n1', file }, edges, titleOf, cfg)
+        const raw1 = fs.readFileSync(file, 'utf8')
+        const front = raw1.split('\n---')[0].split('\n')
+        assert.deepEqual([r1.ok, r1.changed, own.filter((l) => !front.includes(l))], [true, true, []], raw1)
+        assert.deepEqual(readMd(file).front.related, ['n2'])
+        const r2 = projectNote({ id: 'n1', file, projHash: r1.projHash }, edges, titleOf, cfg)
+        assert.deepEqual([r2.changed, fs.readFileSync(file, 'utf8')], [false, raw1], '第二次投影不寫')
+    })
+
     // ── 型別檢查:每條檢查一個無效輸入案例＋一個有效輸入行為不變之案例 ──
     it('projectNote:note 非物件或無 file 字串 → {ok:false};edges 非陣列、titleOf 非函數、cfg 未給皆用預設,不拋錯', () => {
         assert.deepEqual(projectNote({}, [], () => '', {}), { ok: false, changed: false })
@@ -384,11 +571,11 @@ describe('unit-relate-projection', function() {
     it('projectNote／renderRelationSections:有效輸入(邊與 titleOf)行為不變——出邊 → 列於關聯章、frontmatter related', () => {
         const file = `${TMP}/note-proj-valid.md`
         writeMd(file, { title: 'T2' }, '# T2\n\n內文')
-        const r = projectNote({ id: 't-2', file }, [{ from: 't-2', to: 'other-1', type: '互補搭配', reason: 'r', createdAt: '2026-01-01' }], (slug) => `標題-${slug}`, {})
+        const r = projectNote({ id: 't-2', file }, [{ from: 't-2', to: 'other-1', type: '互補搭配', reason: 'r', createdAt: day('2026-01-01') }], (slug) => `標題-${slug}`, {})
         assert.deepEqual([r.ok, r.changed, r.degree], [true, true, 1])
         const md = readMd(file)
         assert.match(md.body, /## 關聯\n\n- \[互補搭配\] → \[\[other-1\]\] 標題-other-1：r/)
-        assert.deepEqual([md.front.related, md.front.related_at], [['other-1'], '2026-01-01'])
+        assert.deepEqual([md.front.related, md.front.related_at], [['other-1'], day('2026-01-01')])
         assert.deepEqual(renderRelationSections('x', 'not-array', null, null).relLines, [])
     })
 })

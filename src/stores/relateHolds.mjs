@@ -10,7 +10,7 @@
 //   重評逾次之句「關聯重評：<id> 逾 N 次未評完（尚有 N 條未判），已登錄待判（RS5）」是外部巡檢所讀之字樣,不在此改。
 
 import isobj from 'wsemi/src/isobj.mjs'
-import { holdDeadlineOf, strOf } from '../core/capturePackage.mjs'
+import { holdDeadlineOf, msOfTimeTZ } from '../core/capturePackage.mjs'
 import { RS4 } from './conflictCheckPolicy.mjs'
 import { edgeTimeOf } from './edgeStore.mjs'
 
@@ -36,7 +36,7 @@ export const RS5 = Object.freeze({ std: 'RS5', objectEdge: 'edge', objectNote: '
 
 /**
  * 使用者對一條邊之豁免是否仍涵蓋其現值(使用者之裁示不被自動流程推翻,值變了才重提):豁免時刻不早於邊之時刻(updatedAt‖createdAt)——
- *   存量佇列不重排、還原不重登之同一判定;以時刻比較(任一無法解析時依字面)
+ *   存量佇列不重排、還原不重登之同一判定;比毫秒,任一無法解析時仍涵蓋(判不出值有無變,不推翻裁示)
  *
  * @param {Object|null} hold 輸入待判登錄
  * @param {Object|null} edge 輸入邊之現值
@@ -47,11 +47,7 @@ export const RS5 = Object.freeze({ std: 'RS5', objectEdge: 'edge', objectNote: '
  */
 export function waiverCoversEdge(hold, edge) {
     if (!isobj(hold) || hold.status !== 'waived') return false
-    const at = edgeTimeOf(edge)
-    const w = strOf(hold.waivedAt)
-    const x = Date.parse(at)
-    const y = Date.parse(w)
-    return !(Number.isFinite(x) && Number.isFinite(y) ? x > y : at > w)
+    return !(msOfTimeTZ(edgeTimeOf(edge)) > msOfTimeTZ(hold.waivedAt))
 }
 
 /**

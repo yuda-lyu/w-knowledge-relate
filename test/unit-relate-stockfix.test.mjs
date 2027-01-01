@@ -236,6 +236,19 @@ describe('unit-relate-stockfix', function() {
             await assert.rejects(() => rollbackEdgeStockFix(noDirs, readEdgeStockLedger(own)), /需要處置帳之路徑/)
             assert.ok(Array.isArray((await planEdgeStockFix(noDirs, {})).items), '預演不需帳')
             assert.deepEqual([readEdgeStockLedger(`${e.dir}/none.jsonl`), readEdgeStockLedger(undefined)], [[], []])
+            // 給了帳之路徑而無 dirs.state:該件於寫邊之前即失敗(待投影與總覽待重建無處可記)、列入 errors,邊不動
+            const f = env()
+            const own2 = `${f.dir}/own/ledger.jsonl`
+            const planF = await planEdgeStockFix(f.deps, { stds: ['RS3'] })
+            const eA0 = await f.relations.get(f.g.eA.id)
+            const rf = await applyEdgeStockFix({ ...f.deps, dirs: {} }, planF, { at: AT, ledgerFile: own2 })
+            assert.equal(rf.errors.length, 1)
+            assert.match(JSON.stringify(rf.errors), /applyEdgeStockFix 需要 deps\.dirs\.state/)
+            assert.deepEqual(await f.relations.get(f.g.eA.id), eA0, '邊未改寫')
+            const fixed = await e.relations.get(e.g.eA.id)
+            const rb = await rollbackEdgeStockFix({ ...e.deps, dirs: {} }, readEdgeStockLedger(own), { at: AT2, ledgerFile: own })
+            assert.match(JSON.stringify(rb.errors), /rollbackEdgeStockFix 需要 deps\.dirs\.state/)
+            assert.deepEqual(await e.relations.get(e.g.eA.id), fixed, '邊未還原')
         })
 
         it('讀帳:只取本模組之列(邊列、覆核列、邊之待判列;筆記、核心、文件等他模組之列與他物件之待判列略過)、壞行即拋(allowBad 才略過)、since／at 篩選、已回退者排除', () => {
@@ -294,7 +307,7 @@ describe('unit-relate-stockfix', function() {
             assert.ok(noHolds.problems.length === 3 && noHolds.problems.every((p) => /未開 holds 集合，無從驗證/.test(p)))
         })
 
-        it('回退之順序與使用者裁示:給多列 → 依逆序;同一邊兩次處置而其間有他處改寫 → 先撤第二次(回到他處改寫之值)、第一次之擁有單位其後被改動 → 衝突(不覆寫他處之改寫);套用後使用者豁免之待判回退不改寫、其餘未結者結案;邊已被刪(其後被撤出)→ 衝突、不復活(回退＝撤銷該次處置;2026-10-12 終審 D1 改寫原「回到最初」「寫回」之兩釘)', async () => {
+        it('回退之順序與使用者裁示:給多列 → 依逆序;同一邊兩次處置而其間有他處改寫 → 先撤第二次(回到他處改寫之值)、第一次之擁有單位其後被改動 → 衝突(不覆寫他處之改寫);套用後使用者豁免之待判回退不改寫、其餘未結者結案;邊已被刪(其後被撤出)→ 衝突、不復活(回退＝撤銷該次處置; 改寫原「回到最初」「寫回」之兩釘)', async () => {
             const e = env()
             const r1 = await applyEdgeStockFix(e.deps, await planEdgeStockFix(e.deps, {}), { at: AT })
             // 其間他處改寫理由(簡體)→ 同一邊之第二次處置再修
@@ -514,7 +527,7 @@ describe('unit-relate-stockfix', function() {
             assert.equal((await f.holds.get(holdKey(RS6.objectEdge, eH.id, 'RS3'))).status, 'resolved')
         })
 
-        it('已不再違反之結案(終審 D8;各工作之存量待判件同一機制):使用者待判 edge:<邊 id>:RS3 而沿革已被他途改正 → 預演列 resolvable(受 ids 限、不受 limit 限;仍違反、邊不在、已豁免、已結案、範圍不含 RS3 者不列)→ 套用結案(抓取套件之 closeStockHold:結案列 { object:hold-resolved, before.hold }、counts.resolved;再套用不重結)→ 連鎖斷言認結案列(登錄須在且已結案)→ 回退復原(仍為該次所結者 → 重開;其後豁免者不動);未開 holds → errors', async () => {
+        it('已不再違反之結案(各工作之存量待判件同一機制):使用者待判 edge:<邊 id>:RS3 而沿革已被他途改正 → 預演列 resolvable(受 ids 限、不受 limit 限;仍違反、邊不在、已豁免、已結案、範圍不含 RS3 者不列)→ 套用結案(抓取套件之 closeStockHold:結案列 { object:hold-resolved, before.hold }、counts.resolved;再套用不重結)→ 連鎖斷言認結案列(登錄須在且已結案)→ 回退復原(仍為該次所結者 → 重開;其後豁免者不動);未開 holds → errors', async () => {
             const e = env()
             const eH = historyOnly()
             await e.relations.insertNew([eH])
@@ -617,7 +630,7 @@ describe('unit-relate-stockfix', function() {
             assert.deepEqual([rf.alreadyHeld, hB.status, hB.ctx.stockStd, hB.history.length], [[], 'open', 'RS2', 1])
         })
 
-        it('登錄件以同一問題鍵守豁免(終審 D3 R65;原則:使用者之裁示不被自動流程推翻):queueEdgeReview／queueConflictCheck 遇已豁免而來源即本次問題 → waived 不重開;不同問題照登錄(前段裁示留於 history);「任何豁免皆不重開」之 respectWaived 已不存在(原始碼盤點)', async () => {
+        it('登錄件以同一問題鍵守豁免(原則:使用者之裁示不被自動流程推翻):queueEdgeReview／queueConflictCheck 遇已豁免而來源即本次問題 → waived 不重開;不同問題照登錄(前段裁示留於 history);「任何豁免皆不重開」之 respectWaived 已不存在(原始碼盤點)', async () => {
             assert.deepEqual(sourceFilesOf(`${PKG_ROOT}/src`).filter((f) => /respectWaived/.test(fs.readFileSync(`${PKG_ROOT}/src/${f}`, 'utf8'))), [])
             const waived = (e0, std, stockStd) => ({ id: holdKey('edge', e0.id, std), object: 'edge', oid: e0.id, std, status: 'waived', owner: 'pipeline', reason: 'r', next: 'n', since: T0, at: T0, tries: 0, waivedBy: '使用者', ruling: '保留', waivedAt: T0, ctx: stockStd ? { stockStd } : {} })
             const k = (e0, std) => holdKey('edge', e0.id, std)

@@ -30,6 +30,10 @@ export {
     readJsonFile, FIXED_CLOCK, msgOf, sleep, stubAdapter, withCheck, deepMerge, parseCsv,
 } from 'w-knowledge-capture/test/tools/testKit.mjs'
 export { lexSource, specifiersOf, exportedNamesOf, namedImportsOf, sourceFilesOf } from 'w-knowledge-capture/test/tools/sourceScan.mjs'
+// 時刻欄之字串直接比先後者之掃描(守門案用;欄名之全集可由呼叫端增列本套件之欄名)
+export { TIME_NAMES, timeCompareSitesOf, timeLikeNamesOf } from 'w-knowledge-capture/test/tools/timeCompareScan.mjs'
 export { startServer } from 'w-knowledge-capture/test/tools/fakeRest.mjs'
+// 中斷注入:把一段作業之磁碟與集合動作逐一編號、於第 k 個動作拋錯或中止(四套件同一份)
+export { deepStore, withFault, sweepFaults } from 'w-knowledge-capture/test/tools/faultKit.mjs'
 export { runPromptGolden, goldenDiffOf } from 'w-knowledge-capture/test/tools/promptGolden.mjs'
 export { HOST_CLI, historyHitsOf, userTextHitsOf, historyScanOf, userTextScanOf, benchCaseNotesOf } from 'w-knowledge-capture/test/tools/historyMarks.mjs'

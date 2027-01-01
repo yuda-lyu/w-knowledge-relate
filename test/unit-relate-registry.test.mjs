@@ -163,6 +163,10 @@ describe('unit-relate-registry', function() {
         for (const ref of ['stores/rotationPolicy.mjs:rotationPageOf', 'stores/rotationPolicy.mjs:rotationQueueOf', 'stores/rotationPolicy.mjs:rotationProgressOf']) assert.ok(byId('RS10').enforcedAt.includes(ref), `RS10:${ref}`)
     })
 
+    it('邊之程式標準之標題與判定版本(判定改變即升版;版次隨掃描報表與計數輸出,改版次須同改此列):RS1 1、RS2 2、RS3 3、RS8 1', () => {
+        assert.deepEqual(EDGE_STANDARDS.map((s) => [s.id, s.title, s.v]), [['RS1', '結構(兩端存在、非自指、型別在清單)', 1], ['RS2', '理由形式(具體、非佔位)', 2], ['RS3', '正體', 3], ['RS8', '理由之數字紮根', 1]])
+    })
+
     it('版本單一來源:RS1／RS2／RS3／RS8 之 id、標題與版本取自 EDGE_STANDARDS;RS4、RS6 之 id 與版本取自判定模組之識別;RS5 之 id 取自 relateHolds、版本 null;RS9、RS10 為 1', () => {
         for (const d of EDGE_STANDARDS) assert.deepEqual([byId(d.id)?.title, byId(d.id)?.v, byId(d.id)?.kind], [d.title, d.v, d.kind], d.id)
         assert.deepEqual([byId(RS4.std).v, byId(RS6.std).v, byId(RS5.std).v], [RS4.v, RS6.v, null])

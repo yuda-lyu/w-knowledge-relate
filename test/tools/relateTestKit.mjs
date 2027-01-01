@@ -186,7 +186,48 @@ export async function seedNotes(flow, notes, edges = []) {
     })
 }
 
+/**
+ * 於 from 呼叫、同步部分一結束即切到 away,等結果;結束復原原工作目錄(相對路徑須於呼叫當下定案之案用;mocha 之工作者各為行程,切換不相干擾)
+ *
+ * @param {String} from 輸入呼叫當下之工作目錄
+ * @param {String} away 輸入呼叫後切入之目錄(須已存在)
+ * @param {Function} fn 輸入被測呼叫(回 promise 或值)
+ * @returns {Promise} 回傳 fn 之結果
+ */
+export async function callThenLeave(from, away, fn) {
+    const home = process.cwd()
+    process.chdir(from)
+    try {
+        const p = fn()
+        process.chdir(away)
+        return await p
+    }
+    finally {
+        process.chdir(home)
+    }
+}
+
 export default {
-    PKG_ROOT, DEAD_PORT, FIXED_CLOCK, CLOCK, silentLog, logsOf, fileLogFactory, tmpRoot, removeRoots, resetConceptFold, landNote, itemsOf, STUB_REASON,
-    relateAnswer, scriptedAi, buildTestRelate, withStores, seedNotes, subReport, findFiles, readJsonFile,
+    PKG_ROOT,
+    DEAD_PORT,
+    FIXED_CLOCK,
+    CLOCK,
+    silentLog,
+    logsOf,
+    fileLogFactory,
+    tmpRoot,
+    removeRoots,
+    resetConceptFold,
+    landNote,
+    itemsOf,
+    STUB_REASON,
+    relateAnswer,
+    scriptedAi,
+    buildTestRelate,
+    withStores,
+    seedNotes,
+    subReport,
+    findFiles,
+    readJsonFile,
+    callThenLeave
 }

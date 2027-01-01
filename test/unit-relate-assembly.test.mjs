@@ -286,6 +286,33 @@ describe('unit-relate-assembly', function() {
             assert.doesNotThrow(() => build({ relate: { standards: { ai: { first: SEATS.first }, conflictCheck: { enabled: true } } } }), '衝突核對之新衝突以提案席為另一票:只須 first')
         })
 
+        it('啟用之功能依生效值檢核(設定加 cfg.stageOpts.relate 之覆寫):覆寫開啟者建構期即檢;覆寫關閉或停用子階段者不檢;子階段另給 domain 者檢該 domain;覆寫值無效者由子階段工廠拋其訊息', () => {
+            const full = createRelateDomain({})
+            const { buildReevalPrompt: _r, buildConflictCheckPrompt: _c, buildEdgeReviewPrompt: _e, ...minimal } = full
+            const sub = (relate) => ({ stageOpts: { relate } })
+            const S2 = { ai: SEATS }
+            // 覆寫開啟(設定未開)
+            assert.equal(msgOf(() => build(sub({ conflictCheck: true }))), '衝突核對(relate.standards.conflictCheck.enabled)已啟用,但缺席位 settings.relate.standards.ai.first')
+            assert.equal(msgOf(() => build(sub({ edgeReview: true }))), '既有邊覆核(relate.standards.edgeReview.enabled)已啟用,但缺席位 settings.relate.standards.ai.first、settings.relate.standards.ai.second')
+            assert.equal(msgOf(() => build({ domains: { relate: minimal }, ...sub({ reevalPerRun: 1 }) })), '關聯重評(relate.reeval.perRun > 0)已啟用,但 cfg.domains.relate 缺 buildReevalPrompt')
+            // 覆寫關閉(設定開啟)
+            const on = { conflictCheck: { enabled: true }, edgeReview: { enabled: true } }
+            assert.doesNotThrow(() => build({ relate: { standards: on }, ...sub({ conflictCheck: false, edgeReview: false }) }))
+            assert.doesNotThrow(() => build({ domains: { relate: minimal }, relate: { reeval: { perRun: 1 } }, ...sub({ reevalPerRun: 0 }) }))
+            // 關聯子階段停用:功能皆不生效
+            assert.doesNotThrow(() => build({ domains: { relate: minimal }, relate: { reeval: { perRun: 1 }, standards: on }, ...sub({ enabled: false }) }))
+            // 覆寫為 undefined／null＝未給,依設定
+            assert.match(msgOf(() => build({ relate: { standards: on }, ...sub({ conflictCheck: undefined, edgeReview: null }) })), /已啟用,但缺席位/)
+            // 子階段另給 domain:檢該 domain
+            assert.doesNotThrow(() => build({ domains: { relate: minimal }, relate: { reeval: { perRun: 1 } }, ...sub({ domain: full }) }))
+            assert.equal(msgOf(() => build({ relate: { reeval: { perRun: 1 } }, ...sub({ domain: minimal }) })), '關聯重評(relate.reeval.perRun > 0)已啟用,但 cfg.stageOpts.relate.domain 缺 buildReevalPrompt')
+            // 覆寫開啟而設定已給席位:依設定之席位判,不報缺席位
+            assert.doesNotThrow(() => build({ relate: { standards: S2 }, ...sub({ conflictCheck: true, edgeReview: true }) }))
+            // 覆寫值無效:不在功能檢核誤報,由子階段工廠拋其訊息
+            assert.match(msgOf(() => build({ relate: { standards: S2 }, ...sub({ conflictCheck: 'yes' }) })), /^invalid opt\.conflictCheck/)
+            assert.match(msgOf(() => build(sub({ reevalPerRun: 'x' }))), /^invalid opt\.reevalPerRun/)
+        })
+
         it('cfg.prompts 與 cfg.domains 給在同一 domain 即拋(注入者整組置換內建者,提示詞覆寫會靜默失效)', () => {
             const rd = createRelateDomain({})
             for (const k of PROMPT_KEYS) {
@@ -729,7 +756,22 @@ describe('unit-relate-assembly', function() {
             assert.ok(!lg2.lines().some((l) => l.includes('本機網路不通')))
         })
 
-        it('斷網不計(兩席段與重評;終審 R75):衝突核對(RS4 待判)、既有邊覆核(RS6 待判)與重評(內容變更之筆記)之席位皆指向死埠、netGuard 確認不通 → 兩段記 rs4Stopped／rs6Stopped、待判之 tries 不增、不記檢核紀錄、重評之筆記 reevalTries 不增、WARN 含「本機網路不通」', async () => {
+        it('同時給 cfg.aiAdapter 與 cfg.netGuard:首輪以 info 提示一次(斷網之判斷屬注入之調度層;第二輪不重複);只給其一不提示', async () => {
+            const hintsOf = async (extra) => {
+                const seen = []
+                const logFactory = () => ({ info: (m) => seen.push(m), warn: () => {}, error: () => {} })
+                const flow = createKnowledgeRelate({ workDir: dirOf('hint'), aiAdapter: stubAi, lock: false, logFactory, ...extra })
+                await flow.run()
+                await flow.run()
+                return seen.filter((m) => m.includes('cfg.netGuard'))
+            }
+            const guard = { check: async () => ({ up: true }), confirmDown: async () => false, isDown: () => false, describe: () => '' }
+            assert.deepEqual(await hintsOf({ netGuard: guard }), ['同時給了 cfg.aiAdapter 與 cfg.netGuard：cfg.netGuard 只交內建調度層，注入之調度層之斷網判斷由注入方負責（建立時自給 isNetDown）'])
+            assert.deepEqual(await hintsOf({}), [])
+            assert.deepEqual(await hintsOf({ netGuard: null }), [])
+        })
+
+        it('斷網不計(兩席段與重評):衝突核對(RS4 待判)、既有邊覆核(RS6 待判)與重評(內容變更之筆記)之席位皆指向死埠、netGuard 確認不通 → 兩段記 rs4Stopped／rs6Stopped、待判之 tries 不增、不記檢核紀錄、重評之筆記 reevalTries 不增、WARN 含「本機網路不通」', async () => {
             const dead = (id) => ({ id, kind: 'api-openai-compat', baseURL: DEAD_BASE, model: 'm' })
             const guard = { check: async () => ({ up: false, detail: [] }), confirmDown: async () => true, isDown: () => true, describe: () => '' }
             const RELATED_AT = '2026-01-02T00:00:00+08:00'

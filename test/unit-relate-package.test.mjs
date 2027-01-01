@@ -26,7 +26,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { execFileSync, execSync } from 'node:child_process'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { isBuiltin } from 'node:module'
 import * as CapturePort from '../src/core/capturePackage.mjs'
 import * as SummarizePort from '../src/core/summarizePackage.mjs'
@@ -76,7 +76,7 @@ function readText(rel) {
  */
 const PORTS = Object.fromEntries([
     ['capture', { label: '抓取套件', file: 'src/core/capturePackage.mjs', bridge: 'test/tools/captureForTest.mjs', pkg: 'w-knowledge-capture', entryName: 'WKnowledgeCapture.mjs' }],
-    ['summarize', { label: '摘要套件', file: 'src/core/summarizePackage.mjs', bridge: 'test/tools/summarizeForTest.mjs', pkg: 'w-knowledge-summarize', entryName: 'WKnowledgeSummarize.mjs', sub: ['src/core/strictOpts.mjs', 'src/stores/noteFile.mjs', 'src/stores/openRun.mjs'] }],
+    ['summarize', { label: '摘要套件', file: 'src/core/summarizePackage.mjs', bridge: 'test/tools/summarizeForTest.mjs', pkg: 'w-knowledge-summarize', entryName: 'WKnowledgeSummarize.mjs', sub: ['src/core/strictOpts.mjs', 'src/stores/noteFile.mjs'] }],
 ].map(([k, p]) => {
     const spec = specifiersOf(readText(p.file) || '')[0] || ''
     const local = spec.startsWith('.')
@@ -139,6 +139,31 @@ function scanAll() {
     }
     return { files, rows }
 }
+
+/** 宣告式之識別字:const／let／var 之單一識別字、function(含 async、generator)與 class 之名(於骨架上比對;解構宣告不計——其值取自他處,非另定義) */
+const DECLARED_NAME_RE = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)|\bfunction\b\s*\*?\s*([A-Za-z_$][\w$]*)|\bclass\s+([A-Za-z_$][\w$]*)/g
+
+/** 一份原始碼宣告之識別字(依出現序、去重;註解、字串、樣板與正規表示式字面不算;import／export … from 之名不是宣告;任何巢狀層級皆計) */
+const declaredNamesOf = (src) => [...new Set([...lexSource(src).skeleton.matchAll(DECLARED_NAME_RE)].map((m) => m[1] || m[2] || m[3]))]
+
+/**
+ * 共用件之名:test/tools/ 下有匯出之各檔之具名匯出(動態載入取其命名空間;經橋接轉出之上游名亦在內)。
+ * 沒有匯出陳述式之檔(載入即執行之產生器)不是任何名稱之家,不載入
+ *
+ * @returns {Promise<Map>} 回傳 名 → 匯出該名之 test/tools 檔(相對套件根,排序)
+ */
+async function toolHomesOf() {
+    const homes = new Map()
+    for (const f of fs.readdirSync(`${ROOT}/test/tools`).filter((x) => x.endsWith('.mjs')).sort()) {
+        if (!/\bexport\b/.test(lexSource(readText(`test/tools/${f}`) || '').skeleton)) continue
+        const ns = await import(pathToFileURL(`${ROOT}/test/tools/${f}`).href)
+        for (const k of Object.keys(ns)) if (k !== 'default') homes.set(k, [...(homes.get(k) || []), `test/tools/${f}`])
+    }
+    return homes
+}
+
+/** 測試檔另宣告共用件之名者(不辨語意:同名他義者改名);docs＝[{ file, src }],homes＝名 → 其家;回傳 `檔:名(家:…)` */
+const sharedRedefsOf = (docs, homes) => docs.flatMap(({ file, src }) => declaredNamesOf(src).filter((n) => homes.has(n)).map((n) => `${file}:${n}(家:${homes.get(n).join('、')})`))
 
 describe('unit-relate-package', function() {
 
@@ -225,7 +250,7 @@ describe('unit-relate-package', function() {
             }
         })
 
-        it('層序(終審 D7):core ← stores ← standards ← { stages, ops };四層之檔只取同層或更低層、stages 與 ops 互不引用;domain 與 bench 為葉、根檔(入口、總組裝、物件、執行期件)不被四層取;logContract(自身只取 stores)只供 standards 以上取', () => {
+        it('層序:core ← stores ← standards ← { stages, ops };四層之檔只取同層或更低層、stages 與 ops 互不引用;domain 與 bench 為葉、根檔(入口、總組裝、物件、執行期件)不被四層取;logContract(自身只取 stores)只供 standards 以上取', () => {
             // 層:數字小者為下層;根之 logContract 視為 standards 同層(自身取 stores,供 standards／stages／ops 取)
             const LAYER = { core: 0, stores: 1, logContract: 2, standards: 2, stages: 3, ops: 3 }
             const LEAF = new Set(['domain', 'bench'])
@@ -627,6 +652,45 @@ describe('unit-relate-package', function() {
             const files = sourceFiles().filter((f) => f.startsWith('src/'))
             assert.deepEqual(files.filter((f) => LOCALE.test(lexSource(readText(f) || '').skeleton)), [])
             assert.ok(files.filter((f) => /\bcmp\(/.test(lexSource(readText(f) || '').skeleton)).length >= 5, '前提:掃描得到取用 cmp 之檔')
+        })
+    })
+
+    // ═══════════════════════ ⑥ 測試之共用件只定義於其家(規則帳本 GEN-19) ═══════════════════════
+    describe('⑥ 測試之共用件只定義於其家', () => {
+
+        it('判準自檢(測試件只定義於其家):const／let／var(含 for 之 const、巢狀)／function(含 async、generator)／class 宣告同名識別字被抓到;自家匯入(含別名)、轉出、註解、字串、樣板、正規表示式字面、屬性名、非完全同名者、解構取自家不誤判', () => {
+            const home = (...names) => names.map((f) => `test/tools/${f}.mjs`)
+            const homes = new Map([['noAi', home('kit')], ['sleep', home('captureForTest')], ['rest', home('captureForTest')], ['recLog', home('captureForTest', 'kit')], ['ANN', home('kit')], ['has', home('kit')]])
+            const docs = [
+                { file: 'h1', src: 'const noAi = await rows()\nassert.deepEqual(noAi.map((x) => x), [])' },
+                { file: 'h2', src: 'describe(\'x\', () => {\n    it(\'y\', () => {\n        let sleep = 0\n        var rest = 1\n        for (const has of xs) {}\n    })\n})' },
+                { file: 'h3', src: 'export function recLog() {}\nasync function* ANN() {}\nclass ANN {}\nconst ANN = 1' },
+                { file: 'n1', src: 'import { noAi, sleep as nap } from \'./tools/kit.mjs\'\nimport { other as rest } from \'./x.mjs\'\nexport { has, recLog } from \'./tools/kit.mjs\'\nexport { noAi as ANN }' },
+                { file: 'n2', src: 'const noAiRows = 1\nconst flow = makeFlow({ noAi: 1 })\nobj.sleep = 2\nconst o = { rest: 3, ANN: 4, class: 5 }\nconst { recLog } = await import(\'./tools/captureForTest.mjs\')\nconst fn = function () {}\nconst functionOf = 1\nconst [has2] = xs' },
+                { file: 'n3', src: '// const noAi = 1\n/* let sleep = 2 */\nconst s = \'const rest = 1\'\nconst t = `function ANN() {}`\nconst r = /const has/g\nconst u = "class recLog {}"' },
+            ]
+            assert.deepEqual(sharedRedefsOf(docs, homes), [
+                'h1:noAi(家:test/tools/kit.mjs)',
+                'h2:sleep(家:test/tools/captureForTest.mjs)',
+                'h2:rest(家:test/tools/captureForTest.mjs)',
+                'h2:has(家:test/tools/kit.mjs)',
+                'h3:recLog(家:test/tools/captureForTest.mjs、test/tools/kit.mjs)',
+                'h3:ANN(家:test/tools/kit.mjs)',
+            ])
+            assert.deepEqual(declaredNamesOf(docs[2].src), ['recLog', 'ANN'], '同一檔重複宣告同名只計一次')
+            assert.deepEqual(declaredNamesOf(docs[4].src), ['noAiRows', 'flow', 'o', 'fn', 'functionOf'], '只取宣告之名:解構不計、匿名 function 無名、functionOf 不被拆出 Of')
+        })
+
+        it('測試檔(test/*.test.mjs)不另定義 test/tools 具名匯出之名(含橋接轉出之上游名):宣告同名識別字＝0——共用件只定義於其家,同名他義者改名(不列白名單)', async () => {
+            // 規則:規則帳本 GEN-19「本套件 test/tools 之具名定義為其家,他測試檔不得另定義同名件」(測試檔另寫副本即漂移;同名他義亦使一名兩義)
+            const homes = await toolHomesOf()
+            assert.ok(homes.size >= 40, `共用件之名過少(載入或掃描空轉?):${homes.size}`)
+            for (const [name, file] of [['buildTestRelate', 'relateTestKit'], ['memStore', 'captureForTest'], ['landNoteOf', 'summarizeForTest'], ['PROMPT_NOTES', 'promptFixtures']]) {
+                assert.ok((homes.get(name) || []).includes(`test/tools/${file}.mjs`), `前提:${name} 應為 ${file}.mjs 之具名匯出(含橋接轉出之上游名)`)
+            }
+            const docs = fs.readdirSync(`${ROOT}/test`).filter((f) => f.endsWith('.test.mjs')).sort().map((f) => ({ file: `test/${f}`, src: readText(`test/${f}`) || '' }))
+            assert.ok(docs.length >= 40, `走訪檔數過少(走訪空轉?):${docs.length}`)
+            assert.deepEqual(sharedRedefsOf(docs, homes), [], '測試檔另定義共用件之名(改名;或改自共用件之家匯入)')
         })
     })
 })

@@ -14,6 +14,7 @@ import { readConflictEvents } from '../src/stores/conflictEvents.mjs'
 import { createRelateDomain } from '../src/domain/relateDomain.mjs'
 import { stageRelate } from '../src/stages/relateStage.mjs'
 import { admitRelation } from '../src/stages/relateChain.mjs'
+import { baseVerdictOf, seatVotesOf } from '../src/stores/edgeCheckKit.mjs'
 import { makeEdge, edgeId, buildAdjacency, renameEdgeTypes, typeRankOf } from '../src/stores/edgeStore.mjs'
 import { openRelateLedgers, readAuditRows, createTombstones } from '../src/stores/relateLedgers.mjs'
 import { retireEdge, RETIRE_REASONS } from '../src/stores/edgeRetire.mjs'
@@ -102,7 +103,7 @@ describe('unit-relate-gate', function() {
             assert.equal(`  - ${DOMAIN.seenTextOf(c, 'candidate')}`, block.split('\n')[6])
             const rp = DOMAIN.buildReevalPrompt([{ target: t, summary: '全文重點', neighbors: [{ note: c, edge: { type: T0, reason: '舊理由' } }] }])
             assert.ok(rp.includes(`${DOMAIN.seenTextOf(t, 'reevalTarget', { summary: '全文重點' })}\n既有關聯：\n  - ${DOMAIN.seenTextOf(c, 'reevalNeighbor', { edge: { type: T0, reason: '舊理由' } })}`))
-            // 重評之不確定(判定小組之合法裁決;2026-10-05 審查 A-B1):有 unsure 選項與範例,不再「拿不準一律 keep」
+            // 重評之不確定(判定小組之合法裁決):有 unsure 選項與範例,不再「拿不準一律 keep」
             for (const s of ['1. keep：', '2. change：', '3. retire：', '5. unsure：', '拿不準就回 unsure，不要猜，也不要用 keep 代替不確定', '"verdict":"unsure"']) assert.ok(rp.includes(s), s)
             assert.doesNotMatch(rp, /拿不準一律 keep/)
         })
@@ -211,7 +212,7 @@ describe('unit-relate-gate', function() {
             assert.ok(e.log.lines.some((l) => /修正後納入（型別「互補」→「互補搭配」；理由轉正體）/.test(l)))
         })
 
-        it('過閘後之丟棄不靜默(審查 A-A11、B-M5;終審採 P3-2):單篇上限截去之合格關聯計 relateCapDropped、同一對象多條只取一條計 relateDupDropped,皆 INFO 列出被捨之對;截取規則不變(衝突優先保留)', async () => {
+        it('過閘後之丟棄不靜默:單篇上限截去之合格關聯計 relateCapDropped、同一對象多條只取一條計 relateDupDropped,皆 INFO 列出被捨之對;截取規則不變(衝突優先保留)', async () => {
             const nb = ['b1', 'b2', 'b3', 'b4', 'b5', 'b6']
             const R = (id) => `目標與 ${id} 共用同一組成交量指標與回看期設定`
             const e = env({
@@ -232,7 +233,7 @@ describe('unit-relate-gate', function() {
             assert.ok(e.log.lines.some((l) => new RegExp(`^INFO 關聯：\\[\\[t\\]\\] 同一對象有多條合格關聯（衝突優先、否則取先到者），捨去 1 條（\\[\\[b1\\]\\]〔${T1}〕）$`).test(l)), e.log.lines.join('\n'))
         })
 
-        it('理由截短之明示(審查 A-B21):納入閘於句界截短者,提案記 reasonCut＝原字數並隨邊落庫;未截短者無此鍵', async () => {
+        it('理由截短之明示:納入閘於句界截短者,提案記 reasonCut＝原字數並隨邊落庫;未截短者無此鍵', async () => {
             const long = `目標之動量訊號延伸 b1 之回看期設定。${'並且說明其參數選擇之細節與適用之市場環境，'.repeat(12)}`
             const gctx = { resolveType: DOMAIN.resolveType, relationTypes: DOMAIN.relationTypes, vague: DOMAIN.vagueReasons, hasNote: () => true, materialOf: () => '' }
             const prop = (reason) => makeEdge({ from: 'a', to: 'b', type: T0, reason, nowIso: AT })
@@ -277,6 +278,20 @@ describe('unit-relate-gate', function() {
             assert.deepEqual(admitRelation({ to: 't-aaaaaaaa', type: T0, reason: 'x' }, { ...o, resolve: () => 't-aaaaaaaa' }).reasons, ['指向自身'])
             assert.deepEqual(admitRelation(null, o).reasons, ['項目非物件'])
         })
+
+        it('理由只收字串:物件、陣列、數字等非字串視為沒有理由(不得成文字後通過字數判定)——提案之納入與審查席之票', () => {
+            const o = { target: { id: 't-aaaaaaaa' }, resolve: () => 'b-bbbbbbbb', candidates: new Map([['b-bbbbbbbb', { id: 'b-bbbbbbbb' }]]), domain: DOMAIN, hasNote: () => true, nowIso: AT }
+            const text = '目標與 b 共用同一組成交量指標'
+            assert.equal(admitRelation({ to: 'b', type: T0, reason: text }, o).ok, true, '字串照收')
+            for (const reason of [{ text }, [text], 12345678901234, true]) {
+                const name = JSON.stringify(reason)
+                assert.equal(admitRelation({ to: 'b', type: T0, reason }, o).ok, false, name)
+                assert.equal(baseVerdictOf({ verdict: 'retire', reason }, {}), null, name)
+                assert.equal(baseVerdictOf({ verdict: 'change', type: T0, reason }, { relationTypes: [T0] }), null, name)
+                assert.deepEqual(baseVerdictOf({ verdict: 'keep', reason }, {}), { verdict: 'keep', reason: '' }, name)
+                assert.deepEqual([...seatVotesOf([{ index: 1, verdict: 'retire', reason }], { verdictOf: baseVerdictOf })], [[1, null]], name)
+            }
+        })
     })
 
     describe('撤出單一實作(retireEdge)與墓碑', function() {
@@ -306,7 +321,7 @@ describe('unit-relate-gate', function() {
             await assert.rejects(() => retireEdge({ ...deps, relations: stuck }, e1, { reason: 'std-retire', at: AT }), /撤出後回驗仍在/)
         })
 
-        // 2026-10-12 關聯套件審計終審 D4(P2):改寫與記帳之單一實作——重評、既有邊覆核、衝突核對同一件;降級事件之判準一份(含衝突型舊名)
+        // 改寫與記帳之單一實作——重評、既有邊覆核、衝突核對同一件;降級事件之判準一份(含衝突型舊名)
         it('改寫單一實作(rewriteEdge)與帳之 touch:兩端(has 篩出現存者)dirty＋總覽待重建 → 衝突型(含舊名)改為非衝突型寫降級事件 → 改寫(舊值入 history)→ 鄰接表;衝突型之間、一般邊不寫事件', async () => {
             const dir = `${TMP}/r${++seq}`
             const ledgers = openRelateLedgers(dir)

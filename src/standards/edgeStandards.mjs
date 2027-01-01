@@ -2,10 +2,12 @@
 //
 // 【標準】(各標準之版本 v 見 EDGE_STANDARDS;判定改變即升版)
 //   RS1 結構:兩端皆為現存筆記、非自指、型別在詞彙表清單內(清單外型別不得由程式改落後備型別——RS9 併此判)
-//   RS2 理由形式:去掉空泛片語(詞彙表 guide.relate 之 vagueReason／broadRelation)與標點空白後 ≥10 字;非佔位字(封閉清單)
+//   RS2 理由形式:去掉空泛片語(詞彙表 guide.relate 之 vagueReason／broadRelation)與標點、空白、零寬字元後 ≥10 字;非佔位字(封閉清單)
+//     (v2:零寬字元不計字數)
 //   RS3 正體:理由(含 history 中之敗方提案理由——完整全序模式下可能浮上為現值)之簡體專用字與同形字誤用數＝0;
 //     [[連結]] 與網址不檢(指稱他物之識別字,轉換即斷連結;與筆記等之正體標準同一規則——抓取套件之 withoutForeignSpans);
 //     只適用於臺灣正體之字形政策(appliesTo;ctx.locale 非繁體中文 → 不適用,抓取套件之 core/locale)
+//     (v3:網址區段之界隨抓取套件——網址止於中文字,緊接之中文照檢)
 //   RS8 數字紮根:理由中之數字事實須見於兩端筆記之材料(新進:AI 所見之候選資料;存量:兩端筆記之內容章＋標題);材料不可得 → 未能判定
 // 【能證明／不能證明】RS1～RS3、RS8 只證明形式與數字來源;「理由是否指出共同機制、型別是否正確、衝突是否為真」是語意判斷,
 //   屬 AI 標準 RS4／RS6(兩席逐案)。
@@ -23,8 +25,8 @@ import { ungroundedNumbers, outputNumbers } from '../core/summarizePackage.mjs'
 /** 邊之檢定標準登記列(RS1 結構、RS2 理由形式、RS3 正體、RS8 理由之數字紮根;各列 { id, title, kind, v(判定版本,判定改變即升版) },RS3 另有 appliesTo:['zh-Hant-TW']＝只適用於臺灣正體之字形政策) */
 export const EDGE_STANDARDS = [
     { id: 'RS1', title: '結構(兩端存在、非自指、型別在清單)', kind: 'program', v: 1 },
-    { id: 'RS2', title: '理由形式(具體、非佔位)', kind: 'program', v: 1 },
-    { id: 'RS3', title: '正體', kind: 'program', v: 2, appliesTo: ['zh-Hant-TW'] },
+    { id: 'RS2', title: '理由形式(具體、非佔位)', kind: 'program', v: 2 },
+    { id: 'RS3', title: '正體', kind: 'program', v: 3, appliesTo: ['zh-Hant-TW'] },
     { id: 'RS8', title: '理由之數字紮根', kind: 'program', v: 1 },
 ]
 
@@ -36,7 +38,8 @@ export const PLACEHOLDER_REASONS = ['', '占位', '佔位', 'placeholder', 'tbd'
 /** 理由去空泛片語與標點後之最短字數 */
 export const REASON_MIN_CHARS = 10
 
-const squash = (s) => String(s ?? '').normalize('NFKC').replace(/[\s\p{P}\p{S}]/gu, '')
+// 有效字:去掉空白、標點、符號與零寬字元(U+200B 至 U+200D、U+2060;U+FEFF 屬 \s)——看不見之字元不計字數
+const squash = (s) => String(s ?? '').normalize('NFKC').replace(/[\s\p{P}\p{S}\u200B-\u200D\u2060]/gu, '')
 
 /**
  * 理由形式之問題(RS2)

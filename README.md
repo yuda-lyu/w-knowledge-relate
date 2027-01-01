@@ -28,7 +28,7 @@ A general-purpose pipeline for knowledge relations: building and extending relat
 | relateSummaryOf | reports | 關聯之固定格式摘要(預設子階段全數成功時):格式為對外契約——外部巡檢之正則退路依此解析逐輪統計,既有段落不動, |
 | createRelateObject | [opt], [opt.stages], [opt.relate], [opt.reeval], [opt.project], [opt.relationIndex], [opt.name], [opt.onError] | 關聯物件:relate(邊庫:正向、反向、輪巡、內容變更與刪除之反應、重評、既有邊覆核、衝突核對)→ project(待投影之筆記依邊庫重算 md 兩章) |
 | resolveRelateData | d | 關聯所讀之資料(cfg.data 之 vocab)之檢核與正規化(抓取套件之 resolveDataCfg;各工作同一份);cfg.data 之鍵集由呼叫端檢核(各總組裝之 cfg.data 可另有其鍵) |
-| createRelateRuntime | cfg, settings, [opt], [opt.vocab], [opt.prompts], [opt.domains] | 組裝關聯執行期件(檔頭):建構期即驗資料、解析詞彙、設定概念鍵之折疊、建 domain 並檢核啟用之功能——設定錯誤要在啟動期爆 |
+| createRelateRuntime | cfg, settings, [opt], [opt.vocab], [opt.prompts], [opt.domains], [opt.stageOpts] | 組裝關聯執行期件(檔頭):建構期即驗資料、解析詞彙、設定概念鍵之折疊、建 domain 並檢核啟用之功能——設定錯誤要在啟動期爆 |
 | relateCapacityOf | settings | 關聯之每輪容量(由已解析設定推導之唯一來源;容量自洽檢核與外部巡檢取用,不另推導) |
 | relateFeatureProblems | settings, domain, [o] | 關聯之功能之問題(功能表之單一判定;抓取套件之 featureProblemsOf):已開啟之功能所需之判定小組必填席與關聯 domain 之函數成員 |
 | relatePanelsOf | settings | 關聯之判定小組(席位檢核工具與啟動期同家警告同讀;呼叫端不另寫小組之組成;摘要套件之 panelGroupOf):各組之標準、設定路徑、名稱、是否開啟、 |
@@ -79,15 +79,15 @@ A general-purpose pipeline for knowledge relations: building and extending relat
 | makeEdge | p | 建一條邊(提案;欄位一律字串) |
 | edgeTimeOf | e | 邊之時刻(一份;投影之排序與 related_at、重評與核對之分頁與挑邊同讀):updatedAt,缺則 createdAt;皆無為 '' |
 | typeRankOf | vocab | 型別序:衝突第一;其餘依 relationTypes 列序、fallbackType 殿後;不在清單者最後(同序) |
-| compareProposals | a, b, rank | 兩提案之全序比較:回傳負數＝a 勝 |
+| compareProposals | a, b, rank | 兩提案之全序比較:回傳負數＝a 勝(型別序→建立時刻早者〔比毫秒,無法解析者最前〕→ from → to → reason) |
 | sameEdge | a, b | 兩邊是否逐欄相同(鍵序無關) |
 | mergeEdge | stored, incoming, o | 合併同一無序對之既有邊與來者提案 |
 | reviseEdge | stored, proposal, [o] | 裁決之改型／理由更新(重評、衝突核對、既有邊覆核):以裁決提案為新現值,與 mergeEdge 同一身分集合語意—— |
 | renameEdgeTypes | edge, renamed, [o] | 型別改名之機械改寫(檢定標準 RS1′;詞彙表 relationTypeRenames):現值與 history 之型別依對照改名;id 不變、updatedAt 不動 |
 | domainTypeRenamerOf | domain | 依 domain 之型別改名表之機械改寫(每輪維護與撤銷刪除同一規則):改名表宣告之舊型別 → resolveType 之新型別;現值與 history 一併改寫 |
 | createMutex |  | 行程內互斥:同一時間只有一個 fn 在跑(序列化寫入;FIFO、某次之例外只回該次呼叫者、不擋後續)——wsemi 之 pmKeyMutex 以固定鍵包裝 |
-| writeEdge | relations, edge | 更新一條既有邊:patch(單次原子寫入之合併)→ 回讀比對;不符即 replace 再驗 |
-| persistEdge | relations, incoming, o | 寫入一條提案:get → mergeEdge → insertNew｜patch(回讀驗證);呼叫端以 createMutex 包住 |
+| writeEdge | relations, edge | 更新一條既有邊:replace(整筆取代,單次原子寫入)→ 回讀比對。目標值由庫內現值衍生(mergeEdge、reviseEdge、型別改名之產物皆帶齊既有之鍵), |
+| persistEdge | relations, incoming, o | 寫入一條提案:get → mergeEdge → insertNew｜replace(回讀驗證);呼叫端以 createMutex 包住 |
 | buildAdjacency | edges | 鄰接表:id → Map(鄰居 id → 邊) |
 | addToAdjacency | adj, e | 鄰接表加入或更新一條邊(兩端) |
 | removeFromAdjacency | adj, e | 鄰接表移除一條邊(兩端) |
@@ -102,6 +102,7 @@ A general-purpose pipeline for knowledge relations: building and extending relat
 | projectNote | note, edges, titleOf, [cfg] | 投影一篇筆記:讀 md → 純計算 → 內容不變不寫;要寫者先查屬性區塊,再比對全文 → 手改偵測(prevHash 給定且現況不符即另存)→ 原子寫 |
 | projectNotes | deps, ids, [o] | 投影一批筆記(投影子階段與維運——刪除、還原、撤銷、存量處置之連鎖、projectAll——共用;同一處發「關聯投影手改另存」之必看字樣):逐篇 projectNote → |
 | loadLedgerJson | file, [o] | 讀 JSON 帳檔並分流 |
+| saveLedgerJson | file, data, [o] | 寫 JSON 帳檔(原子;data 為 null 即刪檔) |
 | createDirtyLedger | file, [o] | 待投影帳(筆記 id 集合) |
 | createReverseLedger | file, [o] | 反向待處理對帳:[{ o(舊筆記), n(新筆記), score, at(入帳時刻), tries }];同一對只留一筆。add 為新入帳(tries 歸零);restore 為原樣放回 |
 | createRelateState | file, [o] | 關聯狀態(總覽待重建旗標:內容變更、刪除 op 等無新邊或管線外之事件所設,relationIndex 重建成功後清) |
@@ -129,7 +130,7 @@ A general-purpose pipeline for knowledge relations: building and extending relat
 | producedUndoPlanOf | cur, row, stage | 撤回判定小組之改寫時,產出鏈之撤銷計畫(檔頭【撤銷而非追加】;純函數、不寫) |
 | voteOfVerdict | votes, verdict | 由「被採用之裁決值」回找判定小組之該票(以參照比對:兩層判定與重評之判定回傳之票皆為各席票之裁決值本身;找不到再以型別與理由比對) |
 | archiveFilesOf | stateDir, slug | 某篇之封存檔路徑 |
-| readArchive | file | 讀封存(缺檔回 null;壞檔、形狀不符、讀取失敗即拋——封存是還原與撤銷之唯一依據,見檔頭【封存】) |
+| readArchive | file | 讀封存(缺檔回 null;壞檔、形狀不符、讀取失敗即拋——封存是還原與撤銷之唯一依據,見檔頭【封存】;檔首之 BOM 略過;訊息為固定詞彙, |
 | deletionHalfStatesOf | stateDir, hasRecord | 刪除、還原、撤銷之半狀態(檔頭【半狀態】;唯讀:不寫、不隔離壞檔——壞墓碑由開帳者告警) |
 | openDeletions | stateDir | 唯讀開啟刪除紀錄(不寫入、不隔離壞檔;壞檔或缺檔視為無墓碑) |
 | appendConflictEvent | stateDir, e | 寫一筆事件(append;先於刪邊／改型寫入——中途被砍,多一筆未生效之事件無害:讀者另驗當下該邊仍非衝突) |
@@ -527,7 +528,7 @@ console.log(report.ok, report.summaryFile) //總覽寫入 d:/my-kb/knowledge/rel
 | AI | `aiAdapter`(整組置換)、`aiOptions`(內建調度層之建構選項:`providerPick`、`exes`、`persistStore`、`usageCounter`;抓取套件之 `AI_OPTIONS_KEYS`)、`envFile`、`aiWorkspace` | 內建調度層(抓取套件之 `createAiAdapter`) |
 | 儲存 | `lmdb`:`WOrm`、`path`、`db`、`cls`(集合名);`cores` | w-orm-lmdb、`<workDir>/db`、`'knowledge'` |
 | 時間與鎖 | `scheduleLimitMin`、`deadlineMs`、`lockStaleMs`、`lock` | 預算 50 分、鎖 `<dirs.tmp>/run.lock` |
-| 其他 | `conceptFold`(概念鍵之繁簡折疊;與抓取、摘要套件同一單例)、`netGuard`(本機網路判斷;未給或 `null` 不判斷,見 §8)、`logFactory`、`afterRun`(收尾鉤子) | 內建 |
+| 其他 | `conceptFold`(概念鍵之繁簡折疊;與抓取、摘要套件同一單例——同一行程內以**最後建立之實例**所給者生效,且影響先前已建立之實例)、`netGuard`(本機網路判斷;未給或 `null` 不判斷,見 §8)、`logFactory`、`afterRun`(收尾鉤子) | 內建 |
 
 可用鍵之全集在 `createKnowledgeRelate.mjs` 之 `CFG_KEYS`、`DATA_KEYS`、`PROMPT_KEYS`、`COLLECTION_KEYS`。
 
@@ -634,6 +635,7 @@ createKnowledgeRelate({
 - **免費池額度**(`ai.pools`)、**健康降序**(`ai.healthStreak`,預設 3)、**能力預篩**(`ai.providerLimits`;內建調度層另計條目之固有上限——長提示詞〔數篇×數十候選〕於呼叫前避開放不下之條目):事件各以 WARN 一行寫入當輪日誌(「供應商額度：」「供應商健康：」「供應商能力：」;注入 `cfg.aiAdapter` 時不接)。
 - **失敗預覽**:內建調度層之失敗形狀帶 `preview`(模型回覆之前段),批次失敗之 WARN 附之。
 - **斷網不計(選用)**:`cfg.netGuard` 給本機網路判斷器(抓取套件之 `createNetGuard` 產物或同形之 `{ check, confirmDown, isDown, describe }`)時,整鏈皆敗之呼叫經其確認不通即回 `skipped`——該段中止、不記 tries。重評逾次即登錄待判、衝突核對與既有邊覆核逾次即轉使用者,斷網之失敗若照計,會把網路問題變成使用者之待判;本套件不內建探測(探測端點屬抓取之設定),未給或 `null` 不判斷。
+  `cfg.netGuard` 只交**內建**調度層:給了 `cfg.aiAdapter` 者,斷網之判斷由注入方負責(以抓取套件之 `createAiAdapter` 建立時自給 `isNetDown`,即 `() => Promise<Boolean>`);兩者同給時 `cfg.netGuard` 不生效於該實例,首輪之日誌以 info 提示一次。
 - **整組置換**:`cfg.aiAdapter` 給一個具 `callJson(prompt, check, { spec, budgetMs?, shouldStop?, acceptTruncated? })` 之物件,回傳 `{ ok, data, error, providerId, attempts, skipped, preview?, truncated? }`;`validateSeats`、`drainStats`、`aiUsageToday` 選用。多工作共用調度狀態(冷卻、健康、用量)時,注入同一個實例。只換關聯段之呼叫者,給 `cfg.stageOpts.relate.callAI(prompt, check, { spec, seat, segment, shouldStop, budgetMs, acceptTruncated })`(六類呼叫同一形狀;`seat` 為 `proposer`／`first`／`second`／`third`)。扣保留之各段把呼叫交抓取套件之 `reservedAiCallOf` 包一層(本套件不另寫):其中 `budgetMs` 為扣保留後之剩餘(各次嘗試之逾時以之封頂)、`shouldStop` 為遞補鏈內(嘗試之間)是否續派之判停:以續派門檻〔`min(本次之進門門檻, 席位 minAttemptMs〔未給取 60 秒〕)`;正向段未保留時進門門檻為 0,故為 0;選配段不論有無保留皆以正的門檻計〕判且扣保留;進門時扣保留後不足本次之進門門檻者不送出(不呼叫 `callAI`)。本次之進門門檻＝段之開工門檻(抓取套件之 `captureCallMsOf`:席位 `timeoutMs` → `ai.providerTimeouts[席位之 use]` → `ai.extraProviders` 同 id 條目之 `timeoutMs` → `ai.timeoutMs` → 300000,判定小組三段取三席之最大);判定小組三段之第三席為該席首家之逾時。
 - CLI 型條目讀取哪些檔由 CLI 決定(會讀工作目錄上層之指示檔);要量不受其影響之能力,把 `aiWorkspace` 放在沒有這些檔之目錄樹。
 
@@ -651,7 +653,7 @@ createKnowledgeRelate({
 ```
 
 - `data`、`vocab` 子階段不讀(總組裝另放,供他段與工具);`settings` 可另有他工作之段。
-- `holds`／`checks`:衝突核對與既有邊覆核開啟時必備(缺即該段拋錯);重評缺 `holds` 時判不了之邊不登錄待判(WARN,下輪照常重評);其餘情形選用。`cores` 選用。
+- `holds`／`checks`:衝突核對與既有邊覆核開啟時必備(缺即該段拋錯);重評開啟(`relate.reeval.perRun` > 0)時 `holds` 亦必備(缺即該段拋錯);其餘情形選用。`cores` 選用。
 - ctx 旗標:寫 `RELATE_CTX_FLAGS`(`relateEdges`、`relateBlocked`),讀摘要套件之 `SUMMARIZE_CTX_FLAGS.tagChanged`(同一管線內之重標)。筆記記錄之 `extractedAt` 為摘要套件之資料契約欄(§1)。
 - `reserveMs`:保留給同一輪後段之時間(毫秒數或 `(ctx) => 毫秒數`);子階段之 `opt.reserveMs` 未給時取之——本套件不讀他工作之設定。正向段與選配段皆扣之;皆未給為 0(正向段行為同未扣保留時)。
 
@@ -665,7 +667,7 @@ createKnowledgeRelate({
 - `noteGate`:`restoreNote` 之筆記標準閘(§1 還原閘;未注入 → WARN 並原樣還原,見 §17)。
 - `settings`:取 `relate.standards.conflictCheck.enabled`——`restoreNote`／`restoreEdge` 未給 `opt.conflictCheck` 時據以決定帶回之衝突邊是否登錄衝突核對之待判(皆無則登錄)。
 
-**他總組裝共用關聯件**:`createRelateRuntime(cfg, settings, { vocab?, prompts?, domains? })` → `{ data, vocab, folds, domains:{ relate } }`——資料與詞彙之解析、概念鍵之折疊、domain 之注入合併與缺成員檢核、啟用之功能所需之 domain 成員與判定小組席位之檢核,與本套件之總組裝同一份。整份詞彙表含他段之鍵、`cfg.domains` 含他工作之 domain 時:
+**他總組裝共用關聯件**:`createRelateRuntime(cfg, settings, { vocab?, prompts?, domains?, stageOpts? })` → `{ data, vocab, folds, domains:{ relate } }`——資料與詞彙之解析、概念鍵之折疊、domain 之注入合併與缺成員檢核、啟用之功能所需之 domain 成員與判定小組席位之檢核,與本套件之總組裝同一份。「啟用之功能」以**生效值**判:`stageOpts.relate` 之 `reevalPerRun`、`conflictCheck`、`edgeReview` 給了者覆寫設定,`enabled:false` 者沒有啟用之功能,`domain` 給了即檢核它——故以 `stageOpts` 開啟之功能缺席位或缺 domain 成員於建構期拋錯。整份詞彙表含他段之鍵、`cfg.domains` 含他工作之 domain 時:
 
 ```js
 const rt = createRelateRuntime(cfg, settings, {
@@ -702,15 +704,15 @@ const rt = createRelateRuntime(cfg, settings, {
 | `<relations>/index.md`、`<relations>/graph.json` | 關聯總覽(`graph.json` 之邊預設只有 `from`／`to`／`type`／`reason`;`relate.graphProduced` 開啟時另帶 `produced:{ stamp, stage, provider }`) |
 | 各筆記之 md | 「關聯」「⚠ 衝突與反例」兩章與 frontmatter(寫入前之查核見 §12〈寫回筆記 md〉) |
 | `<state>/relate-dirty.json`、`relate-reverse.json`、`relate-state.json` | 待投影、反向待處理對、總覽待重建 |
-| `<state>/relate-tombstones.json`、`<state>/deleted-notes/` | 刪除紀錄(時刻＋理由)、封存(記錄、理由、其邊、md 副本) |
+| `<state>/relate-tombstones.json`、`<state>/deleted-notes/` | 刪除紀錄(時刻＋理由)、封存(記錄、理由、其邊、md 副本;已完成而改名之封存同名者加序號,不覆寫) |
 | `<state>/relate-retired.jsonl` | 撤出稽核(先記再刪;還原依此) |
 | `<state>/relate-reeval.jsonl`、`relate-conflict-check.jsonl`、`relate-edge-review.jsonl` | 重評、衝突核對、既有邊覆核之裁決紀錄(各票含供應者) |
 | `<state>/relate-conflict-events.jsonl` | 衝突撤銷／降級事件(下游讀) |
-| `<state>/relate-manual/` | 被手改之兩章於覆寫前之另存 |
+| `<state>/relate-manual/` | 被手改之兩章於覆寫前之另存(檔名同者加序號,不覆寫既有之另存) |
 | `<state>/stock-fix.jsonl` | 存量處置帳(呼叫存量處置時才有;可與他工作之處置併為一本帳) |
 | `<處置帳>.edge-apply.json`、`<處置帳>.edge-rollback.json` | 存量處置執行中之標記檔:正常結束即刪除;仍在者為上次執行未完成,重跑同一作業即續作(§13)。備份或搬移狀態資料夾者一併處理——標記檔所記之帳列不在處置帳內時,套用與回退皆拋 |
 
-帳檔壞了(JSON 解析失敗或結構不符——逐帳驗結構)會隔離為 `<檔>.corrupt-<時戳>`、告警「關聯帳檔損壞」並以空帳續跑;不會把壞檔當空帳而無聲覆蓋。隔離失敗(改名不成)不假稱成功:告警明寫「隔離失敗」與壞檔仍在原位;墓碑為關鍵帳,壞而無法隔離即拒寫(拋錯)。預演(`deleteNote` 之 `dryRun`、`restoreNote` 之 `dryRun`、`restoreEdge` 非 `apply`)一律唯讀直讀,不開帳、不隔離、不建檔。JSONL 帳(稽核、裁決紀錄、衝突事件)之讀寫為抓取套件之共用件:缺檔＝空、壞行(半行)略過、讀取本身失敗即拋、append 先補尾換行。
+帳檔壞了(JSON 解析失敗或結構不符——逐帳驗結構;帶 BOM 之 JSON 照常讀取)會隔離為 `<檔>.corrupt-<時戳>`(同名者加序號,不覆寫先前之隔離檔)、告警「關聯帳檔損壞」並以空帳續跑;不會把壞檔當空帳而無聲覆蓋。隔離失敗(改名不成)不假稱成功:告警明寫「隔離失敗」與壞檔仍在原位;墓碑為關鍵帳,壞而無法隔離即拒寫(拋錯)。預演(`deleteNote` 之 `dryRun`、`restoreNote` 之 `dryRun`、`restoreEdge` 非 `apply`)一律唯讀直讀,不開帳、不隔離、不建檔。JSONL 帳(稽核、裁決紀錄、衝突事件)之讀寫為抓取套件之共用件:缺檔＝空、壞行(半行)略過、讀取本身失敗即拋、append 先補尾換行。
 
 段之摘要為固定格式(對外契約;`relateSummaryOf`):`處理 N、關聯 N 條、衝突 N 組（AI N 次）`,其後依序附(>0 才附)重判、反向、刪除、投影失敗(md 讀不到、屬性區塊有問題、讀取後被改動、寫檔失敗者之合計)、重評、標準修正／未達標準、型別改名、衝突核對、輪巡、既有邊覆核等段;有子階段失敗或自訂子階段時改為通用摘要。
 
@@ -829,7 +831,7 @@ const rt = createRelateRuntime(cfg, settings, {
 | id | 標準 | 類別 | 存量掃描 |
 |---|---|---|---|
 | RS1 | 結構:兩端存在、非自指、型別在清單(型別改名以詞彙表宣告、既有邊機械改寫) | 程式 | 是 |
-| RS2 | 理由形式:非佔位字、去空泛片語與標點後 ≥10 字;逾長於句界截短並記原字數(截斷明示) | 程式 | 是 |
+| RS2 | 理由形式:非佔位字、去空泛片語、標點與零寬字元後 ≥10 字;逾長於句界截短並記原字數(截斷明示) | 程式 | 是 |
 | RS3 | 正體:理由與沿革之理由無簡體專用字、同形誤用、誤用詞([[連結]] 與網址不計) | 程式 | 是 |
 | RS4 | 衝突型之邊為真衝突且理由陳述雙方(兩席核對;預設關) | AI | 只計檢核紀錄與待判 |
 | RS5 | 內容變更後之既有邊仍成立(兩席重評;預設停用) | AI | 只計待判 |
@@ -842,7 +844,7 @@ const rt = createRelateRuntime(cfg, settings, {
 
 - **新進即受標準**:正向／反向／輪巡之納入閘、合併時浮上之沿革、重評改寫、衝突核對改寫、既有邊覆核改寫、`restoreEdge`、`restoreNote` 與符合度掃描呼叫**同一判定**(`checkEdge`;型別清單與空泛片語取生效之 domain)——掃描之結果即現行標準下存量之真實違反數。未達標準之關聯逐條剔除、其餘照收;可確定性修正者(別名對映、簡體、逾長截短)修正後納入並計數。
 - **存量掃描(唯讀)**:`auditRelateStandards({ stores, domain }, { only, material, materialOf, onNote, maxIds })` → 逐標準之總量、合格／不合格／未能判定／不適用／已豁免與完整 id,RS1／RS2／RS8 另有資訊項(沿革條目之違反、理由之句界截短;不算邊本身之違反);AI 標準(RS4／RS5／RS6)列已檢、四態、版本過時與待判之未結／已豁免(來源集合未給者為 `null`,不報為零;列之計法 `aiStandardRowOf`(`core/stores/checks.mjs`)與材料讀取器 `createMaterialReader`(三來源＋快取,材料之文字注入)為各工作之掃描同一份,下游經關聯埠取用)。**管線每輪掃描**:`relate.standards.scanEachRun: true`(預設關;大庫耗時)——管線之後、執行摘要之前掃,計數入 `run.json` 之 `standards`(本輪已逾時間預算者略過,失敗只留 WARN)。
-- **存量處置**:`planEdgeStockFix(deps, { stds, ids, limit })`(預演,不寫;`stds`、`ids` 為空陣列者回空計畫、不讀集合,`limit` 為每標準之件數上限)→ `applyEdgeStockFix(deps, plan, { at, ledgerFile, onEdgeFixed })`(逐條以現值重算,先記處置帳再寫邊;RS3 為確定性修正——理由與沿革轉正體,id、型別、`updatedAt` 不動;RS2／RS8 須重寫理由,登錄待判交兩席改寫:非衝突型交既有邊覆核、衝突型交衝突核對)→ `verifyEdgeStockChain(deps, rows)`(套用後之連鎖斷言)→ `rollbackEdgeStockFix(deps, rows, { at, ledgerFile, onEdgeRolledBack, acceptCurrent })`(依帳逐列回退;他模組之列略過,呼叫端依帳之全域逆序交付;回退＝撤銷該次處置之效果:只動該次所改之單位〔理由、被修之沿革理由〕,其後被改動或邊已不在者報 `conflicts`、不覆寫、不復活,`acceptCurrent` 記取代列;覆核與待判只動同一登錄);`readEdgeStockLedger(file, { since, at, allowBad })` 讀帳(存量處置帳為抓取套件之帳協定,四工作與宿主同一本帳;遇無法解析之列即拒,`allowBad` 才略過;失敗之件逐件隔離、記 `{ id, object, error }`)。可處置之標準 `EDGE_FIX_STDS`。套用與回退回傳受影響之兩端,由呼叫端以 `projectAffected` 投影;不取鎖、不呼叫 AI。回傳之 `held`(新登錄之待判)、`resolved`(已不再違反而結案之待判)、`alreadyHeld`(已有未結、或使用者已就同一問題豁免者——不重開)、`stale`(現值已不須處置、邊已不在,或預演列為可結案而現值未能判為合格者)分列。**已不再違反之結案**(各工作之存量待判件同一機制,抓取套件 `closeStockHold`／`reopenStockHold`／`stockHoldProblems`):本套件所登錄之使用者待判 `edge:<邊 id>:RS3` 而邊仍在、現值以 `checkEdge` 判 RS3 合格者,預演列 `resolvable`(受 `ids` 限、不受 `limit` 限)、套用時以現值再判一次,仍合格者結案並記結案列 `{ object:'hold-resolved', before:{ hold } }`、回退復原(仍為該次所結者)、連鎖斷言驗登錄在且已結案;邊不在、不適用、未能判定皆不結。
+- **存量處置**:`planEdgeStockFix(deps, { stds, ids, limit })`(預演,不寫;`stds`、`ids` 為空陣列者回空計畫、不讀集合,`limit` 為每標準之件數上限)→ `applyEdgeStockFix(deps, plan, { at, ledgerFile, onEdgeFixed })`(逐條以現值重算,先記處置帳再寫邊;RS3 為確定性修正——理由與沿革轉正體,id、型別、`updatedAt` 不動;RS2／RS8 須重寫理由,登錄待判交兩席改寫:非衝突型交既有邊覆核、衝突型交衝突核對)→ `verifyEdgeStockChain(deps, rows)`(套用後之連鎖斷言)→ `rollbackEdgeStockFix(deps, rows, { at, ledgerFile, onEdgeRolledBack, acceptCurrent })`(依帳逐列回退;他模組之列略過,呼叫端依帳之全域逆序交付;回退＝撤銷該次處置之效果:只動該次所改之單位〔理由、被修之沿革理由〕,其後被改動或邊已不在者報 `conflicts`、不覆寫、不復活,`acceptCurrent` 記取代列;覆核與待判只動同一登錄);`readEdgeStockLedger(file, { since, at, allowBad })` 讀帳(存量處置帳為抓取套件之帳協定,各知識套件與使用端可共用同一本帳;遇無法解析之列即拒,`allowBad` 才略過;失敗之件逐件隔離、記 `{ id, object, error }`)。可處置之標準 `EDGE_FIX_STDS`。套用與回退回傳受影響之兩端,由呼叫端以 `projectAffected` 投影;不取鎖、不呼叫 AI。回傳之 `held`(新登錄之待判)、`resolved`(已不再違反而結案之待判)、`alreadyHeld`(已有未結、或使用者已就同一問題豁免者——不重開)、`stale`(現值已不須處置、邊已不在,或預演列為可結案而現值未能判為合格者)分列。**已不再違反之結案**(各工作之存量待判件同一機制,抓取套件 `closeStockHold`／`reopenStockHold`／`stockHoldProblems`):本套件所登錄之使用者待判 `edge:<邊 id>:RS3` 而邊仍在、現值以 `checkEdge` 判 RS3 合格者,預演列 `resolvable`(受 `ids` 限、不受 `limit` 限)、套用時以現值再判一次,仍合格者結案並記結案列 `{ object:'hold-resolved', before:{ hold } }`、回退復原(仍為該次所結者)、連鎖斷言驗登錄在且已結案;邊不在、不適用、未能判定皆不結。
 - **存量處置之中斷後重跑**:套用與回退於任一步失敗或行程中止後,再執行一次(套用用同一計畫,回退用同一批帳列)即完成;函數返回之前中止者,未交付之結果於完成之那一次列出(可能重複)。函數返回之後、呼叫端處理結果之前才中止者不會再列出,以 `readEdgeStockLedger(file, { at })` 取該次之列。
   - **寫入順序**:套用之邊為待投影帳 → 處置帳 → 邊(整筆一次寫入並回讀驗)→ `onEdgeFixed` → 檢核紀錄之雜湊;待判為處置帳 → 登錄;回退之邊為待投影帳 → 邊(理由、沿革與產出鏈同一次寫入)→ 檢核紀錄之雜湊 → `onEdgeRolledBack` → 回退列。
   - **續作之線索**:標記檔(§11)與帳列。前次未完之列先續作:未寫入者作廢後重做,已寫入者補做其後之各步,並列入本次回傳之 `rows`、`affected`;續作失敗者列入 `errors`,帳列留待下次。計畫沒有任何項目亦會續作。前次已結案而結果未交付、其間該邊又不合格者,復原該待判、帳列以 `reopened` 作廢,列入 `stale`。標記檔所記之帳列不在處置帳內(帳檔遺失或換過)者,於任何寫入之前拋錯並保留標記檔:還原兩檔後再執行,確定不須續作者移除該標記檔。
@@ -852,7 +854,7 @@ const rt = createRelateRuntime(cfg, settings, {
   - **回退逐列交付者**:前次已附回退列而結果未交付者,其兩端於下次之 `affected` 補交;最後以空陣列再呼叫一次,收取最後一列之補交。套用中斷而未重跑即回退者,`onEdgeFixed` 已換而未併入帳列之連鎖不會換回,須先以同一計畫或空計畫重跑完成再回退。
 - **確定性修正做不到之 RS3**:套用時以現值重判——邊不在、已合格、或現值已可確定性修正(交下次預演)→ `stale`;現行理由正規化後仍不合格 → 依型別交兩席改寫(與 RS2／RS8 同一去處);只剩沿革之理由有問題 → 登錄使用者待判 `edge:<邊 id>:RS3`(下一步 `RELATE_HOLD_NEXT.stockHistoryScript`:改寫現行理由修不了沿革,由使用者豁免)。掃描唯讀、不會結案,故修不了者一律交給能完成處置之負責者。
 - **須改寫理由才能合格之違反**:`reasonRewriteProblemsOf(edge, ctx)`(`REASON_REWRITE_STDS`＝RS2／RS3／RS8)先做確定性正規化(正體可修者不算)、只判現行理由——衝突核對與既有邊覆核送審時對此類項要求 change 改寫(判 keep 不記合格;keep 決策下無改寫之票,修不了即撤出——可以 `restoreEdge` 之 `opt.reason` 還原)。符合度掃描則判落庫原值(不正規化),兩者分工不同。送審之項一律經 `checkPromptItemOf(item, problems)`(附註 `reasonProblem`:問題以「；」接、單行 120 字);無筆記 md 之題組(評分、安裝端之題組執行器)以 `pairCheckItemOf(input, index, domain)` 組項(材料以兩方於提示詞中之區塊代之)——提示詞之項只有一種形式。
-- **使用者豁免**:待判之 `waiveHold(holds, id, { by, ruling })`(抓取套件;待判登錄為四工作同一機制);掃描把「不合格／未能判定而有豁免」計為已豁免並逐一列出——豁免是裁示,不是合格。既有違反經覆核待判處理者(存量之 RS2／RS3／RS8、關聯段維護登錄之清單外型別 RS1;待判之 `ctx.stockStd` 標來源),使用者豁免該待判即是對該邊該標準之裁示:`stockWaiverKeyOf` 單一判定,掃描記為該標準之已豁免、存量處置不重開(不同問題照登錄,前段之裁示留於待判之沿革);登錄件(`queueEdgeReview`、`queueConflictCheck`)內建此守門。
+- **使用者豁免**:待判之 `waiveHold(holds, id, { by, ruling })`(抓取套件;待判登錄為各知識套件同一機制);掃描把「不合格／未能判定而有豁免」計為已豁免並逐一列出——豁免是裁示,不是合格。既有違反經覆核待判處理者(存量之 RS2／RS3／RS8、關聯段維護登錄之清單外型別 RS1;待判之 `ctx.stockStd` 標來源),使用者豁免該待判即是對該邊該標準之裁示:`stockWaiverKeyOf` 單一判定,掃描記為該標準之已豁免、存量處置不重開(不同問題照登錄,前段之裁示留於待判之沿革);登錄件(`queueEdgeReview`、`queueConflictCheck`)內建此守門。
 - **待判之生命週期(衝突核對與既有邊覆核同一規則)**:存量佇列不重排有未結待判(任何負責者)或豁免仍涵蓋現值(豁免時刻不早於邊時刻)之邊——待判自己負責其去向,使用者之裁示不被自動流程推翻,值變了才重提;過時待判不分負責者結案(提案:該對已成衝突邊、端點不在;既有邊:已撤出、已非本標準之型別、端點不在),隔離之待判除外(其問題「是否還原」仍成立);**入項前預檢**(`stockSourceResolvedOf`,不呼叫 AI):本輪會送兩席之待判(負責者 pipeline)而其來源標準(`ctx.stockStd`:存量之 RS2／RS3／RS8、維護之 RS1)之違反已不在——現值以 `checkEdge` 判合格——即結案(計 `rs4SourceResolved`／`rs6SourceResolved`)、不送兩席、不記檢核;未能判定(RS8 材料不可得)、仍違反、負責者 user 者照送;判不了者先登錄使用者待判、記檢核(未能判定),後隔離撤邊(先記後寫);新衝突之提案(含重評、既有邊覆核之升級)於暫緩當下即持久為 RS4 提案待判,同邊多提案依提案全序取最優;檢核雜湊含兩端判定所讀之素材(`createCheckHasher`)。
 
 ---
@@ -902,6 +904,8 @@ node <mocha 路徑>/bin/mocha.js --timeout 180000 test/<檔名>      # 單檔
 | 物件與組裝 | `unit-relate-object`、`unit-relate-assembly`、`unit-relate-entry`、`unit-relate-package` | 物件之子階段序列、錨點路由與固定格式摘要;總組裝與執行期件之逐鍵檢核、domain 與提示詞、啟用功能之檢核、網路判斷、席位與調度層事件、每輪掃描;入口匯出;**套件邊界、依賴、發布面(不設 `exports` 與 `files`、`.npmignore`、`LICENSE`)、`npm pack --dry-run` 之打包清單、範例 `g.mjs` 離線可執行且 README 含其全文、發布內容不帶宿主之痕跡、預設領域中立、舊名、沿革與面向使用者之字樣**(判準取抓取套件之 `test/tools/historyMarks`,四套件同一份;不以名指下游之工作) |
 | 契約與流程 | `unit-relate-log-contract`、`unit-flow-relate`、`unit-relate-contract` | 本套件所發之日誌字樣、正則與 report 鍵對實際產出(核心件之其餘字樣由抓取套件驗證);真 LMDB 上兩輪之完整流程;下游可讀之產物格式、標準於各寫入入口同一判定、上游之變更通知與 ctx 旗標、兩份依賴契約 |
 | 時刻參數 | `unit-relate-time-params` | 接受時刻字串之入口須帶時差(§12〈時刻字串須帶時差〉):不合者任何寫入之前拒收、不改寫資料;子行程於 UTC、台北、紐約(`test/tools/timeZoneProbe.mjs`)同一輸入得同一結果 |
+| 時刻先後與路徑 | `unit-relate-{time-order,abspath}` | 各排序與判定之時刻一律比毫秒、無法解析者之固定位置、同鍵之序不隨輸入次序而變;相對路徑之目錄於呼叫當下定案,呼叫後切換工作目錄仍寫讀同一處 |
+| 中斷後重跑 | `unit-relate-resume` | 使用者維運件(還原筆記、撤回改寫)於每一寫入點中斷後重跑,結果與一次做完者相同 |
 | 評分 | `unit-relate-bench`、`api-relate-bench-ai` | 評分角色與題組、命令列用法字串為實際可執行之路徑;真 AI(`WK_LIVE_AI=1` 才跑) |
 
 - **固定埠**(≥8000、不隨機):8861 為無人監聽之埠(內建調度層之「整鏈皆敗」)、8862 為本機假 REST、8863 為扣保留之 AI 呼叫之接縫測試(`unit-relate-chain`)之本機假 REST;8864～8869 保留。
@@ -947,9 +951,9 @@ createKnowledgeRelate({
 | 關聯總覽之標題 | `cfg.relationIndexTitle` |
 | 共用之詞彙表(含他段之鍵) | `cfg.data.vocab = pickRelateVocab(詞彙表)`;要逐字重現既有之提示詞,把既有之領域措辭填回 `guide.relate`(含 `implementationCase`、`extensionCase`),型別角色以 `relationTypeRoles` 明給 |
 | 同一輪後段之耗時工作 | `cfg.stageOpts.relate.reserveMs`(或其函數形式);他總組裝以自己之每輪依賴驅動本套件之物件者,於依賴給 `reserveMs` 一次即可 |
-| 共用之 AI 調度狀態 | 建一個調度實例,以 `cfg.aiAdapter` 注入各工作(截斷放行為逐次給,共用不互相影響) |
+| 共用之 AI 調度狀態 | 建一個調度實例,以 `cfg.aiAdapter` 注入各工作(截斷放行為逐次給,共用不互相影響);斷網判斷於建立該實例時給 `isNetDown`(§8) |
 | 共用一庫 | `lmdb.db`／`lmdb.cls` 對齊既有之庫名與集合名;既有庫有下游產物之集合者給 `cores: true` |
-| 本機網路判斷 | 抓取套件之判斷器以 `cfg.netGuard` 注入(同一判斷器給各工作) |
+| 本機網路判斷 | 抓取套件之判斷器以 `cfg.netGuard` 注入(同一判斷器給各工作;只作用於內建調度層,注入 `cfg.aiAdapter` 者見 §8) |
 | 筆記之還原 | 維運之 `restoreNote` 依賴給 `noteGate: createNoteRestoreGate({ stores, vocab, clock })`(摘要套件;`vocab` 為摘要套件解析之詞彙表) |
 | 他總組裝共用關聯件 | `createRelateRuntime(cfg, settings, { vocab: pickRelateVocab(…), domains: … || {} })`(§9) |
 | 讀關聯之下游 | 邊、md 兩章、總覽、帳之格式與讀法見 §1;衝突型之現名與舊名取 `domain.conflictTypeNames`、型別解析取 `domain.resolveType`、已關聯取 `isRelated` |
@@ -959,6 +963,7 @@ createKnowledgeRelate({
 ## 17. 已知限制
 
 - **不做 AI 狀態落檔**:游標、冷卻、用量皆在行程內(排程每輪新行程;冷卻短於排程週期)。
+- **候選挑選逐篇掃全部筆記,未建索引**:單次挑選之耗時,2000 篇之庫中位約 4 ms、最大 18 ms,10000 篇中位約 10 ms、最大 37 ms(行程內首次呼叫另含一次性成本,至多約 56 ms;單機量測,僅供量級參考),相對 AI 呼叫可忽略。
 - **內建提示詞與總覽版型為繁體中文**:`lang` 只換理由之語言句與字形政策,不翻譯提示詞本體(整份可經 `cfg.prompts` 覆寫);字形標準只有臺灣正體一種,其他語言之 RS3 列不適用。
 - **輪巡之第一頁與正向之前 K 名對同分候選之排序方向不同**:尚未量測其影響;改序即改候選,量測後再議。
 - **存量處置之連鎖回呼與宿主之存檔**:`onEdgeFixed` 只改記憶體、待套用返回後才存檔者,套用後而存檔前中止即遺失該次之換值;宿主須於回呼內存檔,或中止後自行核對。
@@ -988,6 +993,30 @@ createKnowledgeRelate({
 席位之「未設即沿用」只在 `core/relateSettings` 之 `relateSeatOf`(各段、判定小組之定義與席位檢核同讀);物件之階段名與子階段鍵即日誌契約 `RELATE_REPORT_KEYS`(同一實體)。
 
 ## 19. 升級注意(行為變更)
+
+### Breaking changes:時刻一律比毫秒、投影保留原屬性、讀不到之檔不當作不存在、啟用功能以生效值檢核
+
+1.0.100 之後之版本。依賴下限:`w-knowledge-capture` ^1.0.112、`w-knowledge-summarize` ^1.0.102、`wsemi` ^1.9.137。
+
+| 修前 | 修後 | 使用端須調整者 |
+|---|---|---|
+| 時刻以字面比先後(`+08:00` 與 `Z` 混用、毫秒有無會排錯);只給日期或代號者照字串比 | 一律比毫秒;非帶時差之時刻字串不與有效時刻比先後:排序位置固定,`related_at` 只取可解析者(皆不可解析者不寫),影響寫入與否之判定取保守一側(重評照評、豁免仍涵蓋、反向對不產生或留待下輪);關聯段以 info 列出筆數 | 存量之時刻改為帶時差之寫法 |
+| 候選、正向池之同分或同刻者依輸入次序 | 末位鍵為 id,結果不隨輸入次序而變 | — |
+| 已完成封存之改名、手改之另存、壞帳隔離檔遇同名即覆寫先前者 | 加序號 `-N` | 以固定樣式比對這些檔名者容許結尾之 `-N` |
+| 檔案查不到狀態(被占用、權限不足)當作不存在,後續照「沒有這個檔」處理 | 拋錯,不續做 | 攔截錯誤後排除占用再執行 |
+| 投影與還原改寫 md 時重排屬性區塊,本套件不認得之屬性鍵、清單寫法與註解遺失 | 以原全文為底改寫,不認得之鍵與註解逐行保留 | — |
+| `restoreNote`、`revertEdgeRevision` 於寫入中途中止後重跑:記錄之同步欄位與 md 不一致,或回「現值已非該次改寫之結果」 | 重跑續完(`revertEdgeRevision` 之回傳可帶 `resumed:true`) | — |
+| 理由含零寬字元可湊足 RS2 字數;席位回覆之理由為物件時存成 `[object Object]` | 零寬字元不計字數;理由只收字串。`RS2` 版本 1→2;`RS3` 之判定隨上游修正(網址後緊接之中文納入檢查),版本 2→3 | — |
+| 帶 BOM 之帳檔、封存被判損壞;解析失敗之訊息帶檔案內容片段 | 照常讀取;訊息不帶內容 | 比對錯誤訊息文字者更新 |
+| 邊之寫入先 `patch` 再視需要 `replace` | 單次 `replace` 整筆寫入後回讀驗 | 自備集合實作者之 `replace` 須可用 |
+| 合併時浮上之沿革理由,有任一標準「不適用」(如非繁體語系之 RS3)即不採 | 只有「不合格」不採 | — |
+| 啟用功能之檢核只看設定;`stageOpts.relate` 開啟之功能缺席位或缺 domain 成員者,到執行期才出錯 | 以生效值檢核,建構期拋(§9) | 補齊席位與 domain 成員 |
+| 停用關聯子階段時摘要出現 `undefined` | 該段摘要為空字串 | — |
+| 目錄給相對路徑者,呼叫後切換工作目錄會寫讀到另一處 | 呼叫當下定案;`openRelateLedgers(...).files` 為絕對路徑 | — |
+| 非 `Error` 之拋出值(`null`、物件、空訊息)在失敗說明中成為空白、`null` 或 `[object Object]` | 固定字樣 `unknown error` 或其 JSON | 比對該類字樣者更新 |
+| `rollbackEdgeStockFix` 判定「已回退／作廢／重複」之程式為本套件自寫 | 改用抓取套件之 `rollbackRowsOf`:帳列帶 `seq` 且所給之列即帳內原列者結果相同;不帶 `seq` 之舊帳而同一鍵有多列者、或所給之列與帳內原列不同者,略過與否可能不同(略過者列於 `skipped`) | 回退舊帳後核對 `skipped` |
+
+另:`saveLedgerJson` 改為具名匯出(寫 JSON 帳檔,見〈API 一覽〉);同時給 `cfg.aiAdapter` 與 `cfg.netGuard` 時,首輪之日誌多一行 info 提示(§8)。
 
 ### Breaking changes:選項給錯即拋、空陣列一項都不選;讀不到屬性區塊、已被改動或寫檔失敗之筆記 md 不寫;存量處置可中斷後重跑
 

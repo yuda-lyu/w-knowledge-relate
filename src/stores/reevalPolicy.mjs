@@ -17,13 +17,16 @@
 import isarr from 'wsemi/src/isarr.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import iseint from 'wsemi/src/iseint.mjs'
-import { cmp } from '../core/capturePackage.mjs'
+import { cmp, msOfTimeTZ, timeOrderOf } from '../core/capturePackage.mjs'
 import { edgeTimeOf } from './edgeStore.mjs'
 import { decidePanel } from '../core/summarizePackage.mjs'
 import { baseVerdictOf, sameEdgeVerdict } from './edgeCheckKit.mjs'
 
 /** 振盪觀察窗(天):重評撤銷後此期間內正向／反向／輪巡段又建同一對 → 計 reevalReproposed(只觀察、不擋) */
 export const REEVAL_REPROPOSE_DAYS = 30
+
+/** 邊時刻之先後(舊到新;比毫秒,無法解析者最前) */
+const byEdgeTime = timeOrderOf('at')
 
 /**
  * 重評提示詞之一項(RS5 之題項:一篇內容已更新之目標、其一句話重點、本頁之鄰居與現行邊——重評段之兩席與第三席、評分同一形狀;domain 之
@@ -114,10 +117,9 @@ export function reviewEdgesOf(note, o = {}) {
             out.excluded.held++
             continue
         }
-        // 已以新內容判過＝邊時刻「晚於」本版本才排除;同一秒(時刻精度到秒)無法分先後 → 未能判定,照樣重評(寧多評一次,不漏評);
-        //   無時刻者同理不排除(「≥ 版本即排除」會使同秒碰撞之邊漏評)
-        const at = edgeTimeOf(edge)
-        if (at && at > version) {
+        // 已以新內容判過＝邊時刻「晚於」本版本才排除(比毫秒);同一秒(時刻精度到秒)無法分先後 → 未能判定,照樣重評(寧多評一次,不漏評);
+        //   無時刻或時刻無法解析者同理不排除(「≥ 版本即排除」會使同秒碰撞之邊漏評)
+        if (msOfTimeTZ(edgeTimeOf(edge)) > msOfTimeTZ(version)) {
             out.excluded.fresh++
             continue
         }
@@ -139,10 +141,11 @@ export function reviewEdgesOf(note, o = {}) {
  * @returns {Array} 回傳頁陣列(每頁為 items 之子陣列)
  * @throws {Error} size 給了而非正整數時拋出
  * @example
+ * const day = (d) => `2026-10-0${d}T00:00:00+08:00`
  * const items = [
- *     { edge: { id: 'e1', type: '甲', createdAt: 'T1' }, nb: 'a' },
- *     { edge: { id: 'e2', type: '衝突', createdAt: 'T0' }, nb: 'b' },
- *     { edge: { id: 'e3', type: '甲', createdAt: 'T3' }, nb: 'c' },
+ *     { edge: { id: 'e1', type: '甲', createdAt: day(1) }, nb: 'a' },
+ *     { edge: { id: 'e2', type: '衝突', createdAt: day(2) }, nb: 'b' },
+ *     { edge: { id: 'e3', type: '甲', createdAt: day(3) }, nb: 'c' },
  * ]
  * console.log(pagesOf(items, 2, '衝突').map((page) => page.map((x) => x.nb).join('')))
  * // => [ 'bc', 'a' ]
@@ -152,8 +155,8 @@ export function pagesOf(items, size, conflictType) {
     if (!iseint(size ?? 10, { use: 'count', min: 1 })) {
         throw new Error('invalid size: must be a positive integer')
     }
-    const at = (x) => edgeTimeOf(x.edge)
-    const sorted = [...(isarr(items) ? items : [])].sort((a, b) => Number(b.edge.type === conflictType) - Number(a.edge.type === conflictType) || cmp(at(b), at(a)) || cmp(a.nb, b.nb))
+    const at = (x) => ({ at: edgeTimeOf(x.edge) })
+    const sorted = [...(isarr(items) ? items : [])].sort((a, b) => Number(b.edge.type === conflictType) - Number(a.edge.type === conflictType) || byEdgeTime(at(b), at(a)) || cmp(a.nb, b.nb))
     const pages = []
     for (let i = 0; i < sorted.length; i += n) pages.push(sorted.slice(i, i + n))
     return pages
@@ -286,4 +289,4 @@ export function gateAllows(apply, level) {
     return apply === 'additive' && level === 'additive'
 }
 
-export default { REEVAL_REPROPOSE_DAYS, packIds, unpackIds, reviewEdgesOf, pagesOf, verdictsByIndexOf, verdictsOf, decideOf, levelOf, gateAllows }
+export default { REEVAL_REPROPOSE_DAYS, reevalPromptItemOf, packIds, unpackIds, reviewEdgesOf, pagesOf, verdictsByIndexOf, verdictsOf, decideOf, levelOf, gateAllows }

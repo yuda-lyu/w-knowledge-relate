@@ -2,12 +2,12 @@
 //   鄰居重投、清帳、總覽待重建、核心出處計數)、中斷後續作(重跑 op——md 路徑與鄰居取自封存——或關聯段依墓碑清殘留邊)、撤銷刪除(undoDeleteNote:
 //   原樣放回、不過閘、不登錄新待判、其後之改動不覆寫、可續作含半刪之逆)、使用者還原(restoreNote:過閘、預演、續作、鄰居、稽核、RS4 登錄守豁免)、
 //   被拒之邊之補救(restoreEdge 接受 note-deleted)、懸空邊明示清理、半狀態、邊庫世代不符拒寫
-// 規格出處:規則帳本 REL-09(及摘要套件之納入閘 STD-05)
-//   (tmp/relate-pkg-audit/終審.md:回退＝撤銷該次處置之效果、撤銷與重新收件是兩種契約、先記後寫、可續作)
+// 規格出處:規則帳本 REL-09(及摘要套件之納入閘 STD-05);回退＝撤銷該次處置之效果、撤銷與重新收件是兩種契約、先記後寫、可續作
 // 執行:自套件根 node <mocha> test/unit-relate-delete.test.mjs(暫存 test/_tmp/relate-delete-<pid>,測完即刪)
 
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import path from 'node:path'
 import { memStore, genClockTZ, recLog, silentLog, withCheck, removeRoots } from './tools/captureForTest.mjs'
 import { tmpRoot } from './tools/relateTestKit.mjs'
 import { resolveRelateSettings } from '../src/core/relateSettings.mjs'
@@ -170,7 +170,7 @@ describe('unit-relate-delete', function() {
             assert.deepEqual([r3.resumed, r3.edges], [true, 0], '記錄已無、有墓碑:續完不拋錯')
         })
 
-        it('續作補齊(終審 D1):記錄已刪而 md 仍在(刪 md 前中斷)→ 重跑取封存之 md 路徑刪之、鄰居取自封存;md 與封存副本不同者不刪(mdLeft);前次還原或撤銷未歸檔封存者拒刪', async () => {
+        it('續作補齊:記錄已刪而 md 仍在(刪 md 前中斷)→ 重跑取封存之 md 路徑刪之、鄰居取自封存;md 與封存副本不同者不刪(mdLeft);前次還原或撤銷未歸檔封存者拒刪', async () => {
             const e = env()
             await deleteNote(e.deps, 'a', { reason: '測試刪除', project: false })
             const files = archiveFilesOf(e.deps.dirs.state, 'a')
@@ -294,6 +294,32 @@ describe('unit-relate-delete', function() {
             const ap = await restoreEdge(e.deps, edgeId('a', 'b'), { apply: true, project: false })
             assert.deepEqual([ap.applied, ap.ruling, !!(await e.relations.get(edgeId('a', 'b')))], [true, '', true])
             assert.equal((await restoreEdge(e.deps, edgeId('a', 'b'))).reason, '稽核最後一筆為已還原')
+        })
+
+        it('放回之邊:對方之內容於撤出時刻之後才變更且已記評完者清其評完標記(下輪重評);同一時刻者不清', async () => {
+            const e = env()
+            await deleteNote(e.deps, 'a', { reason: '測試刪除', project: false })
+            const arc = JSON.parse(fs.readFileSync(`${e.state().files.archive}/a.json`, 'utf8'))
+            const after = new Date(Date.parse(arc.deletedAt) + 1000).toISOString()
+            await e.notes.patch('b', { knowledgeChangedAt: arc.deletedAt, edgesReviewedChangeAt: arc.deletedAt })
+            await e.notes.patch('c', { knowledgeChangedAt: after, edgesReviewedChangeAt: after })
+            await undoDeleteNote(e.deps, 'a', { project: false })
+            assert.deepEqual([(await e.notes.get('b')).edgesReviewedChangeAt, (await e.notes.get('c')).edgesReviewedChangeAt], [arc.deletedAt, ''])
+        })
+
+        it('md 之有無各自判定:刪除停在刪記錄之前而 md 已先不在者,重跑照完成;刪除前即無 md 者無副本,撤銷不放回 md', async () => {
+            const e = env()
+            const undo = failAt(e.notes, 'del', 1)
+            await assert.rejects(() => deleteNote(e.deps, 'a', { reason: '測試刪除', project: false }), /模擬中斷/)
+            undo()
+            fs.rmSync(e.file('a'))
+            const r = await deleteNote(e.deps, 'a', { reason: '測試刪除', project: false })
+            assert.deepEqual([r.resumed, r.mdLeft, await e.notes.get('a') ?? null], [true, false, null])
+            const f = env()
+            fs.rmSync(f.file('a'))
+            await deleteNote(f.deps, 'a', { reason: '測試刪除', project: false })
+            const u = await undoDeleteNote(f.deps, 'a', { project: false })
+            assert.deepEqual([u.undone, u.mdConflict, fs.existsSync(f.file('a'))], [true, false, false])
         })
     })
 
@@ -557,6 +583,94 @@ describe('unit-relate-delete', function() {
             assert.ok(slugs.includes('c') && !slugs.includes('a'), `候選不含 a:${slugs.join(',')}`)
             assert.deepEqual([(await e.notes.get('a')).relateTries, (await e.notes.get('b')).relateTries > 0], [undefined, true], 'a 不入正向池(未被處理、未記 tries);b 入池')
             assert.equal((await e.relations.select()).length, 3, '半刪之篇之邊照常保留(記錄在即不算懸空)')
+        })
+    })
+
+    describe('封存不覆寫、讀不到即停', () => {
+
+        /** 期間內該路徑之狀態查詢一律讀不到(statSync／lstatSync 拋 EBUSY;existsSync 依真實行為回 false) */
+        const unreadable = async (file, fn) => {
+            const target = path.resolve(file).toLowerCase()
+            const hit = (p) => typeof p === 'string' && path.resolve(p).toLowerCase() === target
+            const real = { statSync: fs.statSync, lstatSync: fs.lstatSync, existsSync: fs.existsSync }
+            const busy = () => {
+                throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' })
+            }
+            fs.statSync = (p, ...a) => (hit(p) ? busy() : real.statSync(p, ...a))
+            fs.lstatSync = (p, ...a) => (hit(p) ? busy() : real.lstatSync(p, ...a))
+            fs.existsSync = (p) => (hit(p) ? false : real.existsSync(p))
+            try {
+                return await fn()
+            }
+            finally {
+                Object.assign(fs, real)
+            }
+        }
+        /** 全環境之可觀察狀態:記錄、邊、目錄內每一檔之內容 */
+        const snapshotOf = async (e) => ({
+            notes: (await e.notes.select()).map((n) => n.id).sort(),
+            edges: (await e.relations.select()).map((x) => x.id).sort(),
+            files: fs.readdirSync(e.dir, { recursive: true }).map(String).filter((f) => fs.statSync(`${e.dir}/${f}`).isFile()).sort().map((f) => `${f.replace(/\\/g, '/')}:${sha1(fs.readFileSync(`${e.dir}/${f}`, 'utf8'))}`),
+        })
+        const archiveNames = (e) => fs.readdirSync(e.state().files.archive).sort()
+        const copyOf = (e) => archiveFilesOf(e.deps.dirs.state, 'a').md
+
+        it('同一天兩次撤銷與兩次還原:歸檔之封存各得不同檔名、內容各自保留;已歸檔者不列為半狀態', async () => {
+            const e = env()
+            for (const [why, back] of [['甲', undoDeleteNote], ['乙', undoDeleteNote], ['丙', restoreNote], ['丁', restoreNote]]) {
+                await deleteNote(e.deps, 'a', { reason: why, project: false })
+                await back(e.deps, 'a', { project: false })
+            }
+            const names = archiveNames(e)
+            assert.equal(names.filter((f) => f.endsWith('.json')).length, 4, names.join(','))
+            assert.equal(names.filter((f) => f.endsWith('.md')).length, 4, names.join(','))
+            const reasons = names.filter((f) => f.endsWith('.json')).map((f) => JSON.parse(fs.readFileSync(`${e.state().files.archive}/${f}`, 'utf8')).reason)
+            assert.deepEqual(reasons.sort(), ['甲', '乙', '丙', '丁'].sort(), '四次之理由皆在')
+            assert.deepEqual(deletionHalfStatesOf(e.deps.dirs.state, () => true), [], '歸檔者不算待處理之封存')
+        })
+
+        it('同一時戳兩次隔離壞帳檔:第二份另取檔名,第一份原樣保留', () => {
+            const e = env()
+            const dir = e.deps.dirs.state
+            fs.mkdirSync(dir, { recursive: true })
+            const corrupt = (text) => {
+                fs.writeFileSync(`${dir}/${LEDGER_FILES.dirty}`, text, 'utf8')
+                openRelateLedgers(dir, { stamp: '20270102', log: silentLog }).dirty.ids()
+            }
+            corrupt('{壞一')
+            corrupt('{壞二')
+            const moved = fs.readdirSync(dir).filter((f) => f.startsWith(`${LEDGER_FILES.dirty}.corrupt-`)).sort()
+            assert.deepEqual(moved.map((f) => fs.readFileSync(`${dir}/${f}`, 'utf8')), ['{壞一', '{壞二'], moved.join(','))
+        })
+
+        it('明示刪除:筆記 md 讀不到 → 拋,不記墓碑、不封存、不撤邊、記錄在', async () => {
+            const e = env()
+            const before = await snapshotOf(e)
+            await assert.rejects(() => unreadable(e.file('a'), () => deleteNote(e.deps, 'a', { reason: '測試', project: false })), /讀不到/)
+            assert.deepEqual(await snapshotOf(e), before)
+            assert.equal(e.state().tombstones.has('a'), false)
+        })
+
+        it('撤銷與還原:筆記 md 或封存之 md 副本讀不到 → 拋,記錄、邊、檔案、墓碑皆不動', async () => {
+            for (const [name, op] of [['undoDeleteNote', undoDeleteNote], ['restoreNote', restoreNote]]) {
+                for (const pick of [(e) => e.file('a'), copyOf]) {
+                    const e = env()
+                    await deleteNote(e.deps, 'a', { reason: '測試', project: false })
+                    const before = await snapshotOf(e)
+                    await assert.rejects(() => unreadable(pick(e), () => op(e.deps, 'a', { project: false })), /讀不到/, `${name}:${pick(e)}`)
+                    assert.deepEqual(await snapshotOf(e), before, `${name}:${pick(e)}`)
+                    assert.equal(e.state().tombstones.has('a'), true)
+                }
+            }
+        })
+
+        it('狀態查詢與半狀態偵測:檔案讀不到即拋,不回報為不存在', async () => {
+            const e = env()
+            await deleteNote(e.deps, 'a', { reason: '測試', project: false })
+            await assert.rejects(() => unreadable(e.file('a'), () => deletionStatusOf(e.deps, 'a')), /讀不到/)
+            await assert.rejects(() => unreadable(archiveFilesOf(e.deps.dirs.state, 'a').dir, async () => deletionHalfStatesOf(e.deps.dirs.state, () => false)), /讀不到/)
+            writeMd(e.file('a'), { title: '標題a', slug: 'a' }, '# 標題a')
+            await assert.rejects(() => unreadable(e.file('a'), async () => deletionHalfStatesOf(e.deps.dirs.state, () => false)), /讀不到/)
         })
     })
 })

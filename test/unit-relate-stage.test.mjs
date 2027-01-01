@@ -101,11 +101,12 @@ describe('unit-relate-stage', function() {
     after(() => removeRoots([TMP]))
 
     it('內容變更之筆記重入正向池且只增不刪:度數 19(>4、>15)之既有邊——含未展示者與他篇提出者——全數保留;新選者新增;計重判 1、relatedAt 刷新後出池', async () => {
-        const nbs = Array.from({ length: 18 }, (_, i) => ({ id: `m${String(i).padStart(2, '0')}`, concepts: ['p'], createdAt: '2026-01-01', relatedAt: '2026-01-02' }))
+        const nbs = Array.from({ length: 18 }, (_, i) => ({ id: `m${String(i).padStart(2, '0')}`, concepts: ['p'], createdAt: '2026-01-01T00:00:00+08:00', relatedAt: '2026-01-02T00:00:00+08:00' }))
         const e = env({
             notes: [
-                { id: 'h', title: '樞紐', concepts: ['p', 'q'], createdAt: '2026-01-01', relatedAt: '2026-01-03', knowledgeChangedAt: '2026-02-01T00:00:00+08:00' },
-                { id: 'x', concepts: ['q'], createdAt: '2026-01-01', relatedAt: '2026-01-02' },
+                { id: 'h', title: '樞紐', concepts: ['p', 'q'], createdAt: '2026-01-01T00:00:00+08:00', relatedAt: '2026-01-03T00:00:00+08:00', knowledgeChangedAt: '2026-02-01T00:00:00+08:00' },
+                // 建立時刻較新:同分候選中排前(同時刻者依 id,排不進上限 15)
+                { id: 'x', concepts: ['q'], createdAt: '2026-01-02T00:00:00+08:00', relatedAt: '2026-01-02T00:00:00+08:00' },
                 ...nbs,
             ],
             edges: nbs.map((n, i) => (i % 2 ? E('h', n.id, T1) : E(n.id, 'h', T2))),
@@ -129,7 +130,7 @@ describe('unit-relate-stage', function() {
         const out = []
         for (const slowFirst of [true, false]) {
             const e = env({
-                notes: [{ id: 'a', title: '甲', concepts: ['p'], createdAt: '2026-01-01' }, { id: 'b', title: '乙', concepts: ['p'], createdAt: '2026-01-01' }],
+                notes: [{ id: 'a', title: '甲', concepts: ['p'], createdAt: '2026-01-01T00:00:00+08:00' }, { id: 'b', title: '乙', concepts: ['p'], createdAt: '2026-01-01T00:00:00+08:00' }],
                 script: { 甲: [{ to: 'b', type: T2, reason: '甲之動量訊號建立在乙之報酬拆解之上' }], 乙: [{ to: 'a', type: T0, reason: '乙之報酬拆解是甲之動量訊號之前提' }] },
                 relate: { notesPerCall: 1, rounds: 1 },
                 ai: { parallel: 2 },
@@ -147,12 +148,48 @@ describe('unit-relate-stage', function() {
         assert.deepEqual(out[0].history.map((h) => h.type), [T2])
     })
 
+    it('history 浮上之再驗(合併時無材料):只擋不合格者——不適用之標準(非正體語系之 RS3)不擋;理由不合格(RS2)仍不升任', async () => {
+        // 兩篇互選同一對;第二個提案送入合併前,庫內值另帶一筆與第二個提案同身分而較早之舊提案(模擬先前跨輪落敗者)
+        const surfaceRun = async (locale, ghostReason) => {
+            let answered = 0
+            let pending = null
+            const say = (self, other) => () => {
+                answered++
+                if (answered === 2) pending = { from: self, to: other, type: T0, reason: ghostReason, createdAt: '2026-01-01T00:00:00+08:00' }
+                return [{ to: other, type: answered === 1 ? T2 : T0, reason: `${self} 之動量訊號建立在 ${other} 之報酬拆解之上` }]
+            }
+            const e = env({
+                notes: [{ id: 'a', title: '甲', concepts: ['p'], createdAt: '2026-01-01T00:00:00+08:00' }, { id: 'b', title: '乙', concepts: ['p'], createdAt: '2026-01-01T00:00:00+08:00' }],
+                script: { 甲: say('a', 'b'), 乙: say('b', 'a') },
+                relate: { notesPerCall: 1, rounds: 2 },
+            })
+            if (locale) e.ctx.deps.locale = locale
+            const get = e.relations.get.bind(e.relations)
+            e.relations.get = async (id) => {
+                const v = await get(id)
+                if (!v || !pending) return v
+                const ghost = pending
+                pending = null
+                return { ...v, history: [...(v.history || []), ghost] }
+            }
+            const r = await e.run()
+            assert.equal(answered, 2, '前提:兩篇各答一次')
+            const [edge] = await e.relations.select()
+            return { reason: edge.reason, rejected: r.detail.edgeSurfaceRejected }
+        }
+        const OLDER = '乙之報酬拆解是理解甲之訊號所必要之前提'
+        assert.deepEqual(await surfaceRun(undefined, OLDER), { reason: OLDER, rejected: 0 }, '對照:正體語系,合格之舊提案升任')
+        assert.deepEqual(await surfaceRun('en', OLDER), { reason: OLDER, rejected: 0 }, '非正體語系:RS3 不適用,不因此擋下')
+        const vague = await surfaceRun('en', '同上')
+        assert.deepEqual([vague.reason === '同上', vague.rejected], [false, 1], '理由不合格者仍不升任')
+    })
+
     it('先記 dirty 後寫邊:寫邊拋錯 → 兩端已在待投影帳、該篇 relateTries+1、relatedAt 不寫', async () => {
         const boom = defineMw({ name: 'persistEdges', handle: async () => {
             throw new Error('寫入層故障')
         } })
         const e = env({
-            notes: [{ id: 'a', title: '甲', concepts: ['p'], createdAt: '2026-01-01' }, { id: 'b', concepts: ['p'], createdAt: '2026-01-01', relatedAt: '2026-01-02' }],
+            notes: [{ id: 'a', title: '甲', concepts: ['p'], createdAt: '2026-01-01T00:00:00+08:00' }, { id: 'b', concepts: ['p'], createdAt: '2026-01-01T00:00:00+08:00', relatedAt: '2026-01-02T00:00:00+08:00' }],
             script: { 甲: [{ to: 'b', type: T0, reason: '甲之訊號以乙之報酬拆解為前提' }] },
             stageOpt: { chain: [mwBuildEdges(), mwMarkDirty(), boom] },
         })
@@ -165,7 +202,7 @@ describe('unit-relate-stage', function() {
 
     it('邊庫世代不符(未遷移之有序對 id)→ ERROR、本段不寫(邊、relatedAt、帳皆不動)、投影略過;報告 ok:false', async () => {
         const old = { id: sha1('z|a'), from: 'z', to: 'a', type: T0, reason: 'r', createdAt: 'x' } // from>to 之有序對 id
-        const e = env({ notes: [{ id: 'a', title: '甲', concepts: ['p'], createdAt: '2026-01-01' }, { id: 'z', concepts: ['p'], createdAt: '2026-01-01' }], edges: [old], script: { 甲: [{ to: 'z', type: T0, reason: 'r' }] } })
+        const e = env({ notes: [{ id: 'a', title: '甲', concepts: ['p'], createdAt: '2026-01-01T00:00:00+08:00' }, { id: 'z', concepts: ['p'], createdAt: '2026-01-01T00:00:00+08:00' }], edges: [old], script: { 甲: [{ to: 'z', type: T0, reason: 'r' }] } })
         const r = await e.run()
         assert.deepEqual([r.ok, r.detail.genMismatch, r.detail.blocked, r.project.detail.blocked], [false, 1, true, true])
         assert.deepEqual([e.bag.get(RELATE_CTX_FLAGS.blocked), e.bag.get(RELATE_CTX_FLAGS.edgesChanged)], [true, 0], '旗標名取 RELATE_CTX_FLAGS(投影子階段據 blocked 略過)')
@@ -175,7 +212,7 @@ describe('unit-relate-stage', function() {
 
     it('墓碑驅動之懸空清理:端點在墓碑內者刪除(稽核先記)、存活端記 dirty、總覽待重建;無墓碑之懸空只告警不刪;型別清單外告警', async () => {
         const e = env({
-            notes: [{ id: 'a', concepts: ['p'], createdAt: '2026-01-01', relatedAt: '2026-01-02' }, { id: 'b', concepts: ['p'], createdAt: '2026-01-01', relatedAt: '2026-01-02' }],
+            notes: [{ id: 'a', concepts: ['p'], createdAt: '2026-01-01T00:00:00+08:00', relatedAt: '2026-01-02T00:00:00+08:00' }, { id: 'b', concepts: ['p'], createdAt: '2026-01-01T00:00:00+08:00', relatedAt: '2026-01-02T00:00:00+08:00' }],
             edges: [E('a', 'gone1', T0), E('a', 'gone2', T1), E('a', 'b', '舊型別')],
         })
         e.state().tombstones.add('gone1', '2026-01-09', '測試')
@@ -194,8 +231,8 @@ describe('unit-relate-stage', function() {
     it('內容變更之反應:本篇與鄰居記 dirty(鄰居之關聯章顯示新標題)、總覽待重建;評估後記下評估版本,同一變更不再反應、不再入池(與時鐘先後無關)', async () => {
         const e = env({
             notes: [
-                { id: 'c', title: '改後標題', concepts: ['p'], createdAt: '2026-01-01', relatedAt: '2026-01-03', knowledgeChangedAt: '2026-02-01T00:00:00+08:00' },
-                { id: 'd', concepts: ['p'], createdAt: '2026-01-01', relatedAt: '2026-01-03' },
+                { id: 'c', title: '改後標題', concepts: ['p'], createdAt: '2026-01-01T00:00:00+08:00', relatedAt: '2026-01-03T00:00:00+08:00', knowledgeChangedAt: '2026-02-01T00:00:00+08:00' },
+                { id: 'd', concepts: ['p'], createdAt: '2026-01-01T00:00:00+08:00', relatedAt: '2026-01-03T00:00:00+08:00' },
             ],
             edges: [E('d', 'c', T0)],
         })
@@ -266,10 +303,10 @@ describe('unit-relate-stage', function() {
         const e = env({
             notes: [
                 { id: 'n', title: '新', concepts: ['p', 's', 't'], createdAt: '2026-02-01T00:00:00+08:00' },
-                { id: 'g1', concepts: ['s', 't', 'u'], createdAt: '2026-01-01', relatedAt: '2026-01-02' },
-                { id: 'g2', concepts: ['s', 't', 'v'], createdAt: '2026-01-01', relatedAt: '2026-01-02' },
-                { id: 'o1', title: '舊一', concepts: ['p', 'q'], createdAt: '2026-01-01', relatedAt: '2026-01-02' },
-                { id: 'o2', title: '舊二', concepts: ['s'], createdAt: '2026-01-01', relatedAt: '2026-03-01' }, // 與 n 共享 s,但評估晚於 n:已判過
+                { id: 'g1', concepts: ['s', 't', 'u'], createdAt: '2026-01-01T00:00:00+08:00', relatedAt: '2026-01-02T00:00:00+08:00' },
+                { id: 'g2', concepts: ['s', 't', 'v'], createdAt: '2026-01-01T00:00:00+08:00', relatedAt: '2026-01-02T00:00:00+08:00' },
+                { id: 'o1', title: '舊一', concepts: ['p', 'q'], createdAt: '2026-01-01T00:00:00+08:00', relatedAt: '2026-01-02T00:00:00+08:00' },
+                { id: 'o2', title: '舊二', concepts: ['s'], createdAt: '2026-01-01T00:00:00+08:00', relatedAt: '2026-03-01T00:00:00+08:00' }, // 與 n 共享 s,但評估晚於 n:已判過
             ],
             relate: { candidatesPerNote: 2, reverse: { perRun: 4 } },
             script: { 舊一: (seg) => (seg === 'reverse' ? [{ to: 'n', type: T1, reason: '舊一之風險模型延伸到新筆記之訊號' }] : []) },
@@ -285,16 +322,16 @@ describe('unit-relate-stage', function() {
         assert.deepEqual([r.detail.reverseQueued, r.detail.reverseTargets, r.detail.reverseEdges, r.detail.reversePending], [1, 1, 1, 0], JSON.stringify(r.detail))
         const ed = await e.relations.get(edgeId('o1', 'n'))
         assert.deepEqual([ed.from, ed.to, ed.type], ['o1', 'n', T1])
-        assert.equal((await e.notes.get('o1')).relatedAt, '2026-01-02', '反向段不改 o 之 relatedAt')
+        assert.equal((await e.notes.get('o1')).relatedAt, '2026-01-02T00:00:00+08:00', '反向段不改 o 之 relatedAt')
         assert.ok((readMd(e.file('n')).front.related || []).includes('o1'), '兩端皆投影')
     })
 
     it('反向段:扣保留時間(deps.reserveMs)後時間不足 → 延後(待處理對留帳);AI 失敗 → tries+1 不丟;下一輪重試成功;已有邊之對出隊即丟;停用(配額 0)不算對不落帳', async () => {
         const notes = [
             { id: 'n', title: '新', concepts: ['p', 's', 't'], createdAt: '2026-02-01T00:00:00+08:00' },
-            { id: 'g1', concepts: ['s', 't', 'u'], createdAt: '2026-01-01', relatedAt: '2026-01-02' },
-            { id: 'g2', concepts: ['s', 't', 'v'], createdAt: '2026-01-01', relatedAt: '2026-01-02' },
-            { id: 'o1', title: '舊一', concepts: ['p', 'q'], createdAt: '2026-01-01', relatedAt: '2026-01-02' },
+            { id: 'g1', concepts: ['s', 't', 'u'], createdAt: '2026-01-01T00:00:00+08:00', relatedAt: '2026-01-02T00:00:00+08:00' },
+            { id: 'g2', concepts: ['s', 't', 'v'], createdAt: '2026-01-01T00:00:00+08:00', relatedAt: '2026-01-02T00:00:00+08:00' },
+            { id: 'o1', title: '舊一', concepts: ['p', 'q'], createdAt: '2026-01-01T00:00:00+08:00', relatedAt: '2026-01-02T00:00:00+08:00' },
         ]
         let left = 1_000_000 // 扣 900 秒保留後只剩 100 秒:正向席首家逾時 60 秒 → 正向段照做;反向席首家逾時 300 秒 → 反向段延後
         let failRev = true
@@ -330,9 +367,9 @@ describe('unit-relate-stage', function() {
     it('保留時間之來源:stageRelate 之 opt.reserveMs 優先於每輪依賴之 deps.reserveMs(毫秒數或 (ctx) => 毫秒數,每輪求值);皆未給為 0;不合之值於該段開工時拋錯', async () => {
         const notes = [
             { id: 'n', title: '新', concepts: ['p', 's', 't'], createdAt: '2026-02-01T00:00:00+08:00' },
-            { id: 'g1', concepts: ['s', 't', 'u'], createdAt: '2026-01-01', relatedAt: '2026-01-02' },
-            { id: 'g2', concepts: ['s', 't', 'v'], createdAt: '2026-01-01', relatedAt: '2026-01-02' },
-            { id: 'o1', title: '舊一', concepts: ['p', 'q'], createdAt: '2026-01-01', relatedAt: '2026-01-02' },
+            { id: 'g1', concepts: ['s', 't', 'u'], createdAt: '2026-01-01T00:00:00+08:00', relatedAt: '2026-01-02T00:00:00+08:00' },
+            { id: 'g2', concepts: ['s', 't', 'v'], createdAt: '2026-01-01T00:00:00+08:00', relatedAt: '2026-01-02T00:00:00+08:00' },
+            { id: 'o1', title: '舊一', concepts: ['p', 'q'], createdAt: '2026-01-01T00:00:00+08:00', relatedAt: '2026-01-02T00:00:00+08:00' },
         ]
         // 剩 1,000 秒、反向席首家逾時 300 秒:保留 900 秒(env 之 deps.reserveMs)→ 延後;保留 0 → 開工
         //   (正向席首家逾時 60 秒:正向段亦扣保留〔REL-18〕,剩餘 100 秒仍夠,才有反向待處理對可供反向段判延後)
@@ -352,10 +389,10 @@ describe('unit-relate-stage', function() {
         const e = env({
             notes: [
                 { id: 'n', title: '新', concepts: ['p', 's', 't'], createdAt: '2026-02-01T00:00:00+08:00' },
-                { id: 'g1', concepts: ['s', 't', 'u'], createdAt: '2026-01-01', relatedAt: '2026-01-02' },
-                { id: 'g2', concepts: ['s', 't', 'v'], createdAt: '2026-01-01', relatedAt: '2026-01-02' },
-                { id: 'o1', title: '舊一', concepts: ['p', 'q'], createdAt: '2026-01-01', relatedAt: '2026-01-02' },
-                { id: 'c', title: '改', concepts: ['z'], createdAt: '2026-01-01', relatedAt: '2026-01-02', knowledgeChangedAt: '2026-02-02T00:00:00+08:00' },
+                { id: 'g1', concepts: ['s', 't', 'u'], createdAt: '2026-01-01T00:00:00+08:00', relatedAt: '2026-01-02T00:00:00+08:00' },
+                { id: 'g2', concepts: ['s', 't', 'v'], createdAt: '2026-01-01T00:00:00+08:00', relatedAt: '2026-01-02T00:00:00+08:00' },
+                { id: 'o1', title: '舊一', concepts: ['p', 'q'], createdAt: '2026-01-01T00:00:00+08:00', relatedAt: '2026-01-02T00:00:00+08:00' },
+                { id: 'c', title: '改', concepts: ['z'], createdAt: '2026-01-01T00:00:00+08:00', relatedAt: '2026-01-02T00:00:00+08:00', knowledgeChangedAt: '2026-02-02T00:00:00+08:00' },
             ],
             relate: { candidatesPerNote: 2, reverse: { perRun: 4 } },
             script: { 新: [{ to: 'g1', type: C, reason: '新說動量有效、g1 說扣成本後無效' }], 舊一: (seg) => (seg === 'reverse' ? [{ to: 'n', type: T1, reason: '舊一之風險模型延伸到新筆記之訊號' }] : []) },
@@ -389,7 +426,7 @@ describe('unit-relate-stage', function() {
             const mk = (id, withFile = true) => {
                 const file = `${dir}/${id}.md`
                 if (withFile) writeMd(file, { title: id, slug: id }, `# ${id}\n\n內文`)
-                return { id, title: `標題${id}`, concepts: ['x'], category: 'c', createdAt: '2026-01-01', relatedAt: id === 'n1' ? '' : '2026-01-02', file }
+                return { id, title: `標題${id}`, concepts: ['x'], category: 'c', createdAt: '2026-01-01T00:00:00+08:00', relatedAt: id === 'n1' ? '' : '2026-01-02T00:00:00+08:00', file }
             }
             const notes = memStore([mk('n1'), mk('n2', o.n2File !== false)])
             const relations = memStore(relSeed)
@@ -408,8 +445,8 @@ describe('unit-relate-stage', function() {
 
         it('關聯逐項鏈異常:記 relateTries(與摘要/預篩之 applyItem 對稱;此前只記日誌,拋錯者同輪後續與下一輪皆排回隊頭)', async () => {
             const notes = memStore([
-                { id: 'n1', title: 'A', concepts: ['x'], category: 'c', createdAt: '2026-01-01', relatedAt: '' },
-                { id: 'n2', title: 'B', concepts: ['x'], category: 'c', createdAt: '2026-01-02', relatedAt: '' },
+                { id: 'n1', title: 'A', concepts: ['x'], category: 'c', createdAt: '2026-01-01T00:00:00+08:00', relatedAt: '' },
+                { id: 'n2', title: 'B', concepts: ['x'], category: 'c', createdAt: '2026-01-02T00:00:00+08:00', relatedAt: '' },
             ])
             const deps = {
                 stores: { notes, relations: memStore() },
@@ -507,9 +544,9 @@ describe('unit-relate-stage', function() {
             assert.deepEqual(pickCandidates({ id: 'a' }, null, 1), [])
 
             const notes = [
-                { id: 'a', concepts: ['x'], category: 'c', createdAt: '2026-01-01' },
-                { id: 'b', concepts: ['x'], category: 'c', createdAt: '2026-01-02' },
-                { id: 'c', concepts: [], category: 'other', createdAt: '2026-01-03' },
+                { id: 'a', concepts: ['x'], category: 'c', createdAt: '2026-01-01T00:00:00+08:00' },
+                { id: 'b', concepts: ['x'], category: 'c', createdAt: '2026-01-02T00:00:00+08:00' },
+                { id: 'c', concepts: [], category: 'other', createdAt: '2026-01-03T00:00:00+08:00' },
             ]
             const target = { id: 'z', concepts: ['x'], category: 'c' }
             for (const none of [undefined, null]) assert.equal(pickCandidates(target, notes, none).length, 3, 'limit 未給:不限,回傳全部候選')
@@ -529,7 +566,7 @@ describe('unit-relate-stage', function() {
             assert.equal(resolve('完全捏造-ffffffff'), null, '幻想 slug 拒收')
         })
 
-        it('makeSlugResolver(終審 D14):尾碼之解析取抓取套件之 slugSuffixOf(同一格式);候選集內同尾碼多候選 → 該尾碼不猜(只以尾碼者回 null、完全相符者照解);大寫或非 8 碼尾碼不救', () => {
+        it('makeSlugResolver:尾碼之解析取抓取套件之 slugSuffixOf(同一格式);候選集內同尾碼多候選 → 該尾碼不猜(只以尾碼者回 null、完全相符者照解);大寫或非 8 碼尾碼不救', () => {
             const resolve = makeSlugResolver([{ id: '甲-ab12cd34' }, { id: '乙-ab12cd34' }, { id: '丙-00aa11bb' }])
             assert.equal(resolve('甲-ab12cd34'), '甲-ab12cd34', '完全相符照解')
             assert.equal(resolve('乙-ab12cd34'), '乙-ab12cd34')
@@ -539,18 +576,18 @@ describe('unit-relate-stage', function() {
             assert.equal(resolve('丙-00aa11b'), null, '碼數不符')
         })
 
-        it('conceptKeysOf(終審 D12):以抓取套件之 noteConceptsOf 取鍵(正規化、去重、空鍵不計)——空標籤不再互相命中;pickCandidates 之分數隨之(只共享空標籤者 0 分)', () => {
+        it('conceptKeysOf:以抓取套件之 noteConceptsOf 取鍵(正規化、去重、空鍵不計)——空標籤不再互相命中;pickCandidates 之分數隨之(只共享空標籤者 0 分)', () => {
             assert.deepEqual([...conceptKeysOf({ concepts: [' 恆星演化 ', '', '   ', '恆星演化', '紅移'] })], ['恆星演化', '紅移'])
             assert.deepEqual([...conceptKeysOf({ concepts: 'x' })], [])
             assert.deepEqual([...conceptKeysOf(null)], [])
             const t = { id: 't', concepts: ['', '甲'], category: 'c' }
-            const a = { id: 'a', concepts: [''], category: 'd', createdAt: '2026-01-01' }
-            const b = { id: 'b', concepts: ['甲'], category: 'd', createdAt: '2026-01-02' }
-            const c = { id: 'c', concepts: [], category: 'c', createdAt: '2026-01-03' }
+            const a = { id: 'a', concepts: [''], category: 'd', createdAt: '2026-01-01T00:00:00+08:00' }
+            const b = { id: 'b', concepts: ['甲'], category: 'd', createdAt: '2026-01-02T00:00:00+08:00' }
+            const c = { id: 'c', concepts: [], category: 'c', createdAt: '2026-01-03T00:00:00+08:00' }
             assert.deepEqual(pickCandidates(t, [a, b, c], 3).map((n) => n.id), ['b', 'c', 'a'], '共享甲 10 分 > 同類 1 分 > 只共享空標籤 0 分')
         })
 
-        it('itemTargetOf／admitItemOf／coveredItemOf(終審 R25;項合格判準之單一來源):index 為正整數且對得到目標;relations 為陣列且為空 → 合格;非空而至少一條過納入閘 → 合格(admitted 只收過閘者、results 逐條);皆不過或非陣列或非物件 → 不合格——正向批次之單項驗證、buildEdges、評分與專案之評比同讀', () => {
+        it('itemTargetOf／admitItemOf／coveredItemOf(項合格判準之單一來源):index 為正整數且對得到目標;relations 為陣列且為空 → 合格;非空而至少一條過納入閘 → 合格(admitted 只收過閘者、results 逐條);皆不過或非陣列或非物件 → 不合格——正向批次之單項驗證、buildEdges、評分與專案之評比同讀', () => {
             const D = createRelateDomain({})
             const target = { id: '甲-11111111', title: '甲', category: '', concepts: ['甲'], summary: '甲之重點' }
             const cand = { id: '乙-22222222', title: '乙', category: '', concepts: ['甲'], summary: '乙之重點' }
@@ -571,8 +608,8 @@ describe('unit-relate-stage', function() {
             }
         })
 
-        it('createRelateQueueRunner(終審 R24;執行器契約):只回 { run };items 空 → { deferred:false, ran:null } 且不呼叫 AI;段之附帶欄 data 不得覆寫固定欄(note、_segment、_resolver、_candidates、_provider),其餘欄照併入訊息', async () => {
-            const e = env({ notes: [{ id: 'q1', concepts: ['x'], createdAt: '2026-01-01', relatedAt: '2026-01-02' }, { id: 'q2', concepts: ['x'], createdAt: '2026-01-01', relatedAt: '2026-01-02' }], relate: { reverse: { perRun: 4 } } })
+        it('createRelateQueueRunner(執行器契約):只回 { run };items 空 → { deferred:false, ran:null } 且不呼叫 AI;段之附帶欄 data 不得覆寫固定欄(note、_segment、_resolver、_candidates、_provider),其餘欄照併入訊息', async () => {
+            const e = env({ notes: [{ id: 'q1', concepts: ['x'], createdAt: '2026-01-01T00:00:00+08:00', relatedAt: '2026-01-02T00:00:00+08:00' }, { id: 'q2', concepts: ['x'], createdAt: '2026-01-01T00:00:00+08:00', relatedAt: '2026-01-02T00:00:00+08:00' }], relate: { reverse: { perRun: 4 } } })
             const seen = []
             const calls = []
             const runner = createRelateQueueRunner({
@@ -599,7 +636,7 @@ describe('unit-relate-stage', function() {
         })
 
         it('createRelateQueueRunner(REL-18 後;反向／輪巡段之 reserveMs 字樣):opt.reserveMs 不合 → 建立時以 reserveLabel 拋錯(不論有無 items);合法值(含函數)不拋', () => {
-            const e = env({ notes: [{ id: 'q1', concepts: ['x'], createdAt: '2026-01-01', relatedAt: '2026-01-02' }], relate: { reverse: { perRun: 4 } } })
+            const e = env({ notes: [{ id: 'q1', concepts: ['x'], createdAt: '2026-01-01T00:00:00+08:00', relatedAt: '2026-01-02T00:00:00+08:00' }], relate: { reverse: { perRun: 4 } } })
             const mkRunner = (opt) => createRelateQueueRunner({
                 ctx: e.ctx, settings: e.ctx.deps.settings, opt, domain: DOMAIN, log: e.log, seat: e.ctx.deps.settings.relate.ai, segment: 'rotation', label: '輪巡', reserveLabel: '關聯輪巡段之 reserveMs',
                 call: async () => ({ ok: true, data: [], providerId: 'stub:p', skipped: false, error: '' }), validOf: () => () => true, applyVia: async () => ({}),
@@ -610,7 +647,7 @@ describe('unit-relate-stage', function() {
             assert.deepEqual(Object.keys(mkRunner({ reserveMs: () => 1_000 })), ['run'])
         })
 
-        it('relateSeatOf(終審 R20;席位沿用之唯一規則):reverse／rotation 未設即 relate.ai;reeval.first 未設即 relate.ai、second 未設即 first、third 未設為 null;鍵不合即拋', () => {
+        it('relateSeatOf(席位沿用之唯一規則):reverse／rotation 未設即 relate.ai;reeval.first 未設即 relate.ai、second 未設即 first、third 未設為 null;鍵不合即拋', () => {
             const s0 = resolveRelateSettings({})
             assert.deepEqual(RELATE_SEAT_KEYS, ['relate', 'reverse', 'rotation', 'reeval.first', 'reeval.second', 'reeval.third'])
             assert.equal(relateSeatOf(s0, 'relate'), s0.relate.ai)
@@ -626,7 +663,7 @@ describe('unit-relate-stage', function() {
             assert.throws(() => relateSeatOf(s0, 'x'), /relateSeatOf 之 key 須為/)
         })
 
-        it('日誌契約與物件同一實體(終審 R21):RELATE_STAGE_KEYS 即 RELATE_REPORT_KEYS.subStages、物件之階段名即 RELATE_REPORT_KEYS.stage', () => {
+        it('日誌契約與物件同一實體:RELATE_STAGE_KEYS 即 RELATE_REPORT_KEYS.subStages、物件之階段名即 RELATE_REPORT_KEYS.stage', () => {
             assert.equal(RELATE_STAGE_KEYS, RELATE_REPORT_KEYS.subStages)
             assert.equal(createRelateObject().name, RELATE_REPORT_KEYS.stage)
         })
@@ -657,7 +694,7 @@ describe('unit-relate-stage', function() {
                 notes: memStore([{ id: 'a', title: 'A' }, { id: 'b', title: 'B' }]),
                 relations: memStore([{ id: 'r1', from: 'a', to: 'b', type: '互補搭配', reason: 'x' }]),
             }
-            await rebuildRelationIndex(stores, { dir, nowIso: '2026-01-01', indexTitle: '總覽' })
+            await rebuildRelationIndex(stores, { dir, nowIso: '2026-01-01T00:00:00+08:00', indexTitle: '總覽' })
             assert.ok(fs.existsSync(`${dir}/index.md`))
             assert.ok(fs.existsSync(`${dir}/graph.json`))
             const g = JSON.parse(fs.readFileSync(`${dir}/graph.json`, 'utf8'))
@@ -693,7 +730,7 @@ describe('unit-relate-stage', function() {
                 },
             })
             const e = env({
-                notes: [{ id: s60, title: '甲篇', concepts: ['p'], createdAt: '2026-01-01' }, { id: s61, title: '乙篇', concepts: ['p'], createdAt: '2026-01-02' }],
+                notes: [{ id: s60, title: '甲篇', concepts: ['p'], createdAt: '2026-01-01T00:00:00+08:00' }, { id: s61, title: '乙篇', concepts: ['p'], createdAt: '2026-01-02T00:00:00+08:00' }],
                 relate: { rounds: 1 },
                 stageOpt: { chain: [boom] },
             })
@@ -752,8 +789,8 @@ describe('unit-relate-stage', function() {
             try {
                 const target = { id: 't', concepts: ['注意力机制'], category: '方法與技術' }
                 const cands = [
-                    { id: 'a', concepts: ['注意力機制'], category: '方法與技術', createdAt: '2026-08-01' },
-                    { id: 'b', concepts: ['批次正規化'], category: '方法與技術', createdAt: '2026-08-02' },
+                    { id: 'a', concepts: ['注意力機制'], category: '方法與技術', createdAt: '2026-08-01T00:00:00+08:00' },
+                    { id: 'b', concepts: ['批次正規化'], category: '方法與技術', createdAt: '2026-08-02T00:00:00+08:00' },
                 ]
                 const picked = pickCandidates(target, cands, 1)
                 assert.equal(picked[0].id, 'a', '簡體目標必須命中繁體候選（共享概念計分）')
@@ -851,10 +888,10 @@ describe('unit-relate-stage', function() {
         it('candidateScoreOf＝共享鍵數×10＋同類別 1;正向之 pickCandidates 與反向／輪巡之 scoresFor 同一分數', () => {
             assert.deepEqual([candidateScoreOf(0, false), candidateScoreOf(0, true), candidateScoreOf(1, false), candidateScoreOf(2, true)], [0, 1, 10, 21])
             const notes = [
-                { id: 't', concepts: ['a', 'b'], category: 'x', createdAt: '2026-01-01' },
-                { id: 'p', concepts: ['a', 'b'], category: 'x', createdAt: '2026-01-02' },
-                { id: 'q', concepts: ['a'], category: 'y', createdAt: '2026-01-03' },
-                { id: 'r', concepts: ['z'], category: 'x', createdAt: '2026-01-04' },
+                { id: 't', concepts: ['a', 'b'], category: 'x', createdAt: '2026-01-01T00:00:00+08:00' },
+                { id: 'p', concepts: ['a', 'b'], category: 'x', createdAt: '2026-01-02T00:00:00+08:00' },
+                { id: 'q', concepts: ['a'], category: 'y', createdAt: '2026-01-03T00:00:00+08:00' },
+                { id: 'r', concepts: ['z'], category: 'x', createdAt: '2026-01-04T00:00:00+08:00' },
             ]
             assert.deepEqual(pickCandidates(notes[0], notes, 3).map((n) => n.id), ['p', 'q', 'r'], '21 > 10 > 1')
             const idx = createReverseIndex(notes, { keysOf: (n) => new Set(n.concepts), K: 2 })
@@ -864,7 +901,7 @@ describe('unit-relate-stage', function() {
         it('isRelated(relatedAt 非空)與 relatePendingOf(未關聯篇數):關聯段報告之 pending 與之同口徑;正向池含未關聯者', async () => {
             assert.deepEqual([isRelated({ relatedAt: 'x' }), isRelated({ relatedAt: '' }), isRelated({}), isRelated(null)], [true, false, false, false])
             assert.deepEqual([relatePendingOf([{ relatedAt: '' }, { relatedAt: 'x' }, {}]), relatePendingOf('x')], [2, 0])
-            const e = env({ notes: [{ id: 'a', concepts: ['p'], createdAt: '2026-01-01' }, { id: 'b', concepts: ['p'], createdAt: '2026-01-01', relatedAt: '2026-01-02' }], relate: { rounds: 1 } })
+            const e = env({ notes: [{ id: 'a', concepts: ['p'], createdAt: '2026-01-01T00:00:00+08:00' }, { id: 'b', concepts: ['p'], createdAt: '2026-01-01T00:00:00+08:00', relatedAt: '2026-01-02T00:00:00+08:00' }], relate: { rounds: 1 } })
             const before = relatePendingOf(await e.notes.select())
             const r = await e.runRelate()
             assert.deepEqual([before, r.detail.targets, r.detail.pending, relatePendingOf(await e.notes.select())], [1, 1, 0, 0])

@@ -3,7 +3,7 @@
 // 【概念鍵】筆記之概念標籤經抓取套件之單一讀法(noteConceptsOf:normalizeConcept 含注入之字形折疊與別名、同篇同義標籤收斂為一鍵、
 //   空鍵略過)取鍵集合——同篇兩個同義標籤只算一次(逐標籤計會讓同義重複加分);正規化後為空之標籤不計(空鍵互相命中不是相關性)。
 // 【候選分數】candidateScoreOf(共享之正規化概念鍵數×10＋同類別 1;stores/reverseCandidates——正向之候選挑選、反向之資格、輪巡之排名同一式);
-//   同分以建立時刻新者優先。
+//   同分以建立時刻新者優先(比毫秒;無法解析者排最後),同時刻依 id。
 // 【slug 容錯】完全相符優先,其次以尾碼(抓取套件之 slugSuffixOf:格式之單一解析)比對——長中文 slug 抄寫誤差(多插連字號、漏字)實測常見,
 //   尾碼是 sha1 衍生、候選集內撞碼機率可忽略;**同尾碼多候選者不猜**(該尾碼回 null,該條剔除——猜錯會種下指向錯誤對象之邊);
 //   幻想 slug(尾碼也對不上)回 null,該條剔除——放行會在關聯圖裡種下永遠指向空檔案之邊。
@@ -11,7 +11,7 @@
 import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
 import iseint from 'wsemi/src/iseint.mjs'
-import { noteConceptsOf, slugSuffixOf, cmp } from '../core/capturePackage.mjs'
+import { noteConceptsOf, slugSuffixOf, cmp, timeOrderOf } from '../core/capturePackage.mjs'
 import { strictReader, funOf } from '../core/summarizePackage.mjs'
 import { candidateScoreOf } from './reverseCandidates.mjs'
 
@@ -28,13 +28,16 @@ export function conceptKeysOf(note) {
     return new Set(noteConceptsOf(note).map((x) => x.key))
 }
 
+/** 筆記之建立時刻先後(舊到新;比毫秒) */
+const createdOrder = timeOrderOf('createdAt')
+
 /** pickCandidates 之 opt 之可用鍵 */
 const PICK_OPT_KEYS = Object.freeze(['exclude', 'keysOf'])
 
 /**
  * 依共享概念挑候選（不花 AI 額度的機械篩選），不足補同類別／最近筆記
  *
- * 分數＝candidateScoreOf(共享之正規化概念鍵數×10＋同類別 1;反向段與輪巡同一式);同分以建立時刻新者優先。命中以「鍵集合」計:
+ * 分數＝candidateScoreOf(共享之正規化概念鍵數×10＋同類別 1;反向段與輪巡同一式);同分以建立時刻新者優先(無法解析者排最後)、再依 id。命中以「鍵集合」計:
  * 同篇兩個同義標籤(折疊或別名後同鍵)只算一次(逐標籤計會讓同義重複加分)。
  *
  * @param {Object} target 輸入目標筆記，需含 concepts、category、id；非物件回 []
@@ -48,10 +51,10 @@ const PICK_OPT_KEYS = Object.freeze(['exclude', 'keysOf'])
  * @example
  * const target = { id: 't', category: '天文', concepts: ['恆星演化', '紅移'] }
  * const notes = [
- *     { id: 'n1', category: '天文', concepts: ['紅移'], createdAt: '2026-01-01' },
- *     { id: 'n2', category: '物理', concepts: ['恆星演化', '紅移'], createdAt: '2026-01-02' },
- *     { id: 'n3', category: '天文', concepts: [], createdAt: '2026-01-03' },
- *     { id: 'n4', category: '化學', concepts: [], createdAt: '2026-01-04' },
+ *     { id: 'n1', category: '天文', concepts: ['紅移'], createdAt: '2026-01-01T00:00:00+08:00' },
+ *     { id: 'n2', category: '物理', concepts: ['恆星演化', '紅移'], createdAt: '2026-01-02T00:00:00+08:00' },
+ *     { id: 'n3', category: '天文', concepts: [], createdAt: '2026-01-03T00:00:00+08:00' },
+ *     { id: 'n4', category: '化學', concepts: [], createdAt: '2026-01-04T00:00:00+08:00' },
  *     target,
  * ]
  * console.log(pickCandidates(target, notes, 2).map((n) => n.id))
@@ -85,7 +88,8 @@ export function pickCandidates(target, allNotes, limit, opt = {}) {
         for (const k of keysOf(n)) if (concepts.has(k)) hit++
         return { n, score: candidateScoreOf(hit, n.category === target.category) }
     })
-    scored.sort((a, b) => b.score - a.score || cmp(String(b.n.createdAt), String(a.n.createdAt)))
+    // 同分者較新在前(比毫秒;建立時刻無法解析者排最後),同時刻依 id——先後不隨輸入之次序
+    scored.sort((a, b) => b.score - a.score || createdOrder(b.n, a.n) || cmp(a.n.id, b.n.id))
     return (unlimited ? scored : scored.slice(0, Number(limit))).map((s) => s.n)
 }
 

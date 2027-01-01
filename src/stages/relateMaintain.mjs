@@ -11,7 +11,7 @@
 //   成本只在讀);觸及下游已處理者另計(changedTouchExtracted)。
 
 import isobj from 'wsemi/src/isobj.mjs'
-import { noteConsumedOf, msOfTimeTZParam } from '../core/capturePackage.mjs'
+import { noteConsumedOf, msOfTimeTZParam, absPathOf } from '../core/capturePackage.mjs'
 import { strictReader, boolOf } from '../core/summarizePackage.mjs'
 import { writeEdge, domainTypeRenamerOf, buildAdjacency } from '../stores/edgeStore.mjs'
 import { stampEdge, EDGE_PRODUCED_STAGES } from '../stores/edgeProvenance.mjs'
@@ -54,6 +54,7 @@ const MAINTAIN_KEYS = Object.freeze(['stores', 'edges', 'byId', 'ledgers', 'doma
  */
 export async function maintainRelations(o) {
     const { stores, byId, ledgers, domain, nowIso, log } = o
+    const stateDir = absPathOf(o.stateDir) // 撤出之事件帳與稽核於改寫之後才寫
     // 是否交覆核:給了而非布林即拋(當成關閉則清單外型別只警告而不登錄待判)
     const edgeReviewOn = boolOf(strictReader('maintainRelations', o, 'o', MAINTAIN_KEYS), 'edgeReviewOn', false)
     // 清單外型別交覆核時 nowIso 為待判期限起點:於任何改寫之前驗(不帶時差者不得先改名、到登錄待判才失敗)
@@ -114,7 +115,7 @@ export async function maintainRelations(o) {
         const missing = [e.from, e.to].filter((x) => !byId.has(x))
         if (!missing.length) continue
         if (missing.every((x) => ledgers.tombstones.has(x))) {
-            await retireEdge({ relations: stores.relations, ledgers, stateDir: o.stateDir }, e, { reason: 'note-deleted', at: nowIso, note: missing.join(','), conflictTypes: domain.conflictTypeNames, hasNote: (x) => byId.has(x) })
+            await retireEdge({ relations: stores.relations, ledgers, stateDir }, e, { reason: 'note-deleted', at: nowIso, note: missing.join(','), conflictTypes: domain.conflictTypeNames, hasNote: (x) => byId.has(x) })
             retiredIds.add(e.id)
         }
         else det.dangling++

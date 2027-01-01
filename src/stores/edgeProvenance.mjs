@@ -26,7 +26,7 @@ import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
-import { makeProduced, appendProduced, pkgIdOf } from '../core/capturePackage.mjs'
+import { makeProduced, appendProduced, pkgIdOf, msOfTimeTZ } from '../core/capturePackage.mjs'
 
 /** 產出階段(produced.stage 之值;規格 §4 relate 列)——正向與輪巡記為 relate(輪巡以正向提示詞比對候選之後段,規格未另列) */
 export const EDGE_PRODUCED_STAGES = Object.freeze({
@@ -207,8 +207,8 @@ export function producedUndoPlanOf(cur, row, stage) {
     const no = (why) => ({ done: false, how: 'none', why, restore: null })
     if (!isobj(p) || !isarr(hs) || hs.length === 0 || canon(hs[hs.length - 1]) !== canon(p)) return no(PRODUCED_UNDO_WHY.historyMismatch)
     if (p.stage !== stage) return no(PRODUCED_UNDO_WHY.stageMismatch)
-    const t = Date.parse(p.at)
-    const r = Date.parse(isobj(row) ? row.at : '')
+    const t = msOfTimeTZ(p.at)
+    const r = msOfTimeTZ(isobj(row) ? row.at : '')
     if (!Number.isFinite(t) || !Number.isFinite(r)) return no(PRODUCED_UNDO_WHY.atUnverifiable)
     if (t > r) return no(PRODUCED_UNDO_WHY.newerThanRow)
     const dropped = Number.isInteger(cur.producedHistoryDropped) && cur.producedHistoryDropped > 0 ? cur.producedHistoryDropped : 0

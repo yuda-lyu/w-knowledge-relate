@@ -5,6 +5,7 @@
 // 【只記現存之筆記】已不存在之筆記不記帳、不投影(其邊之撤出另有刪除流程)。
 // 【鄰居】鄰居＝邊庫中與之相連之筆記(一次讀邊庫、一次建鄰接表):標題有變之筆記,其鄰居之關聯章顯示本篇標題,須重投。
 
+import { absPathOf } from '../core/capturePackage.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
@@ -79,6 +80,9 @@ export async function projectAffected(deps, ids, opt = {}) {
         throw new Error('projectAffected 需要 deps.domain（關聯 domain——當場投影之型別序與衝突章讀之）；只記帳者給 opt.project:false')
     }
 
+    // dirs.state 於第一次等待之前定案(開帳與投影之手改備份在讀筆記之後)
+    const state = deps?.dirs?.state
+    if (absPathOf(state) !== state) deps = { ...deps, dirs: { ...deps.dirs, state: absPathOf(state) } }
     const exist = []
     for (const id of want) if (await stores.notes.get(id)) exist.push(id)
     if (!exist.length) return { ids: [], projected: null }

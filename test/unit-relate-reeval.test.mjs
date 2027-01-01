@@ -11,7 +11,7 @@ import WOrm from 'w-orm-lmdb/src/WOrmLmdb.mjs'
 import W from 'w-data-pipeline/src/WDataPipeline.mjs'
 import { recLog, deepMerge, memStore, genClockTZ, withCheck, removeRoots } from './tools/captureForTest.mjs'
 import { bagCtx, writeMd } from './tools/summarizeForTest.mjs'
-import { tmpRoot } from './tools/relateTestKit.mjs'
+import { tmpRoot, callThenLeave } from './tools/relateTestKit.mjs'
 import { resolveRelateSettings } from '../src/core/relateSettings.mjs'
 import { readConflictEvents } from '../src/stores/conflictEvents.mjs'
 import { createRelateDomain } from '../src/domain/relateDomain.mjs'
@@ -135,7 +135,7 @@ describe('unit-relate-reeval', function() {
         assert.equal(packIds(V, []), '')
     })
 
-    it('reviewEdgesOf:排除懸空(鄰居不在或在墓碑)、本版本已判(邊時刻 ≥ 版本)、本版本已裁;同輪兩端皆待重評之對交 id 小者;pagesOf 衝突在前、新到舊、每頁 size', () => {
+    it('reviewEdgesOf:排除懸空(鄰居不在或在墓碑)、本版本已判(邊時刻晚於版本)、本版本已裁;同輪兩端皆待重評之對交 id 小者;pagesOf 衝突在前、新到舊、每頁 size', () => {
         const note = { id: 'n', knowledgeChangedAt: V, edgesReviewed: packIds(V, [edgeId('n', 'r')]) }
         const edges = [E('n', 'a', T0), E('n', 'gone', T0), E('n', 'tomb', T0), E('n', 'fresh', T0, '2026-03-01T00:00:00+08:00'), E('n', 'r', T0), E('a2', 'n', C), E('m', 'n', T1)]
         const byId = new Map(['n', 'a', 'tomb', 'fresh', 'r', 'a2', 'm'].map((id) => [id, { id }]))
@@ -164,7 +164,7 @@ describe('unit-relate-reeval', function() {
         for (const bad of [null, undefined, {}, 'x', 1]) assert.equal(verdictsByIndexOf(bad).size, 0, JSON.stringify(bad))
     })
 
-    it('verdictsOf:slug 須為本頁鄰居、非自身;裁決值合法;change 之型別在白名單;型別與理由皆同現行＝沒有改、視同 keep(三標準同一規則;終審 D3 R63);change／retire 理由 ≥10 字;同 to 矛盾作廢', () => {
+    it('verdictsOf:slug 須為本頁鄰居、非自身;裁決值合法;change 之型別在白名單;型別與理由皆同現行＝沒有改、視同 keep(三標準同一規則);change／retire 理由 ≥10 字;同 to 矛盾作廢', () => {
         const page = ['a', 'b', 'c', 'd', 'e'].map((nb) => ({ nb, edge: E('n', nb, T0) }))
         const resolve = makeSlugResolver(page.map((x) => ({ id: x.nb })))
         const raw = [
@@ -391,6 +391,20 @@ describe('unit-relate-reeval', function() {
         assert.deepEqual(e.reevalLog().filter((x) => x.outcome === 'applied').length, 3)
     })
 
+    it('相對之 dirs.state:呼叫後切換工作目錄,重評段之撤出稽核、事件帳與重評帳仍落呼叫當下之目錄', async () => {
+        const e = base({ reeval: byTitle(), relate: { reeval: { apply: 'all' } } })
+        const state = e.ctx.deps.dirs.state
+        const from = state.slice(0, state.lastIndexOf('/'))
+        const away = `${from}/away`
+        fs.mkdirSync(away, { recursive: true })
+        e.ctx.deps.dirs.state = 'state'
+        await callThenLeave(from, away, () => e.run())
+        assert.deepEqual(fs.readdirSync(away), [], '呼叫後切入之目錄不得有任何產物')
+        assert.equal(e.retiredLog()[0].reason, 'reeval-retire')
+        assert.deepEqual(readConflictEvents(`${from}/state`).map((x) => x.kind), ['downgrade'])
+        assert.ok(e.reevalLog().length > 0, '重評帳在原處')
+    })
+
     it('目標內容讀 md 之一句話重點全文(三審 F22):記錄 summary 截 300 字者提示詞仍得全文;md 讀不到 → 本輪不入池、不記 tries、計 reevalMdMissing', async () => {
         const e = base({ reeval: byTitle() })
         const long = '新重點'.repeat(150) // 450 字
@@ -436,7 +450,7 @@ describe('unit-relate-reeval', function() {
         assert.deepEqual([...recentReevalRetiredIds(f, now - REEVAL_REPROPOSE_DAYS * day)], ['e1'])
     })
 
-    it('重評改型過納入閘(終審 R6-g):第一席理由不合標準(無據數字)改用第二席者;兩席皆不合 → 不套用、重評帳 std-reject、計 reevalStdRejected', async () => {
+    it('重評改型過納入閘:第一席理由不合標準(無據數字)改用第二席者;兩席皆不合 → 不套用、重評帳 std-reject、計 reevalStdRejected', async () => {
         const e = base({
             relate: { reeval: { apply: 'all' } },
             reeval: (seat, item) => item.slugs.map((s) => {
@@ -506,7 +520,7 @@ describe('unit-relate-reeval', function() {
         assert.equal((await e3.notes.get('n')).edgesReviewedChangeAt, V, '全部判定 → 評完')
     })
 
-    it('兩評不一致／有一席不確定 → 不套用、不記已審,登錄待判(物件 edge、標準 RS5、使用者);不擋本版本評完;第三席缺票(失敗、未涵蓋)→ 照缺項(不轉使用者、記 tries、下輪重評);未開 holds → WARN、下輪重評', async () => {
+    it('兩評不一致／有一席不確定 → 不套用、不記已審,登錄待判(物件 edge、標準 RS5、使用者);不擋本版本評完;第三席缺票(失敗、未涵蓋)→ 照缺項(不轉使用者、記 tries、下輪重評);未開 holds → 開工即拋、不呼叫 AI', async () => {
         const split = (seat, item) => item.slugs.map((s) => (s === 'd' ? { to: s, verdict: seat === 'first' ? 'unsure' : 'keep' } : seat === 'first' ? { to: s, verdict: 'retire', reason: '新內容與對象已無共同機制可言' } : { to: s, verdict: 'keep' }))
         const e = base({ relate: { reeval: { apply: 'all' } }, reeval: split })
         const r = await e.run()
@@ -538,7 +552,7 @@ describe('unit-relate-reeval', function() {
         assert.deepEqual([r5.detail.reevalThird, r5.detail.reevalMissing, r5.detail.reevalHolds || 0], [4, 3, 0], JSON.stringify(r5.detail))
         const n5 = await e5.notes.get('n')
         assert.deepEqual([unpackIds(n5.edgesReviewed, V).has(edgeId('n', 'd')), n5.reevalTries], [true, 1], '丁:第三席與第二席同判 keep → 成立、記已審;其餘缺項 → 記 tries')
-        // 未開 holds:重評開啟須 holds 集合(同衝突核對、既有邊覆核;終審 D3 R68)——開工即拋,不降級、不假稱已登錄
+        // 未開 holds:重評開啟須 holds 集合(同衝突核對、既有邊覆核)——開工即拋,不降級、不假稱已登錄
         const e4 = base({ relate: { reeval: { apply: 'all' } }, reeval: split, noHolds: true })
         await assert.rejects(() => e4.run(), /關聯重評\(relate\.reeval\.perRun\)需要 holds 集合/)
         assert.equal(e4.calls.filter((x) => x.seg === 'reeval').length, 0, '拋於呼叫 AI 之前')
@@ -758,9 +772,9 @@ describe('unit-relate-reeval', function() {
         assert.equal((await e.notes.get('n')).reevalTries, 1)
     })
 
-    // ─── P3b(2026-10-29 終審 D3):兄弟段與待判生命週期 ───
+    // ─── 兄弟段與待判生命週期 ───
 
-    it('陳舊(終審 D3 R59;原則③未判不記已審):套用前互斥內回讀已變 → 本輪不判:不記已審、不記 tries、重評帳 stale(下輪再評)', async () => {
+    it('陳舊(原則③未判不記已審):套用前互斥內回讀已變 → 本輪不判:不記已審、不記 tries、重評帳 stale(下輪再評)', async () => {
         const e = base({ reeval: byTitle(), relate: { reeval: { apply: 'all' } } })
         const callAI = async (p, c, co) => {
             if (co?.segment === 'reeval' && co.seat === 'first') await e.relations.replace({ ...E('n', 'a', T0), reason: '他處改寫之理由：共用同一組參數與同一資料' })
@@ -773,7 +787,7 @@ describe('unit-relate-reeval', function() {
         assert.equal(e.reevalLog().filter((x) => x.outcome === 'stale').length, 1)
     })
 
-    it('共識之改寫不過納入閘(終審 D3 R60;失敗計、原則③未判不記已審):不套用、不記已審、該篇記 tries(下輪再評)', async () => {
+    it('共識之改寫不過納入閘(失敗計、原則③未判不記已審):不套用、不記已審、該篇記 tries(下輪再評)', async () => {
         const e = base({ relate: { reeval: { apply: 'all' } }, reeval: (seat, item) => item.slugs.map((s) => (s === 'c' ? { to: s, verdict: 'change', type: C, reason: '變更篇說年化 12%，丙說 -3%' } : { to: s, verdict: 'keep' })) })
         const r = await e.run()
         const n = await e.notes.get('n')
@@ -781,7 +795,7 @@ describe('unit-relate-reeval', function() {
         assert.match(n.reevalLastError, /1 條改寫之理由未達標準/)
     })
 
-    it('升為衝突於衝突核對開啟時不先寫(終審 D3 R61;原則④):提案持久為 RS4 提案待判並交本輪核對(以核對第一、二席投票)、重評帳 deferred、該邊記已審、計 rs4Deferred;核對成立 → 改為衝突型;核對判非衝突 → 邊不動(重評已記已審,不再評)', async () => {
+    it('升為衝突於衝突核對開啟時不先寫(原則④):提案持久為 RS4 提案待判並交本輪核對(以核對第一、二席投票)、重評帳 deferred、該邊記已審、計 rs4Deferred;核對成立 → 改為衝突型;核對判非衝突 → 邊不動(重評已記已審,不再評)', async () => {
         const cc = { standards: { conflictCheck: { enabled: true }, ai: { first: { use: 'stub:a' }, second: { use: 'stub:b' } } } }
         const e = base({ reeval: byTitle(), relate: { reeval: { apply: 'all' }, ...cc }, cc: () => ({ verdict: 'keep', reason: '' }) })
         const r = await e.run()
@@ -797,7 +811,7 @@ describe('unit-relate-reeval', function() {
         assert.deepEqual([rf.detail.rs4Deferred, rf.detail.rs4Retired, (await f.relations.get(edgeId('n', 'c'))).type, (await f.notes.get('n')).edgesReviewedChangeAt], [1, 1, T0, V], JSON.stringify(rf.detail))
     })
 
-    it('開工門檻含第三席(終審 D3 R67;原則①同衝突核對、既有邊覆核):第三席之首家逾時最長時以之判「剩餘不足一次呼叫」→ 延後;未設第三席則以前兩席計', async () => {
+    it('開工門檻含第三席(原則①同衝突核對、既有邊覆核):第三席之首家逾時最長時以之判「剩餘不足一次呼叫」→ 延後;未設第三席則以前兩席計', async () => {
         const mk = (third) => {
             const e = base({ reeval: byTitle(), third })
             e.ctx.deps.settings.ai.providerTimeouts['stub:c'] = 1_500_000
@@ -813,7 +827,7 @@ describe('unit-relate-reeval', function() {
         assert.deepEqual([rs.detail.reevalDeferred, rs.detail.reevalCompleted], [false, 1], JSON.stringify(rs.detail))
     })
 
-    it('同篇多頁並行(終審 D3 sol A10;原則⑥先記後寫、鎖內回讀合併):兩頁同時落帳,進度不互相覆蓋,本版本評完', async () => {
+    it('同篇多頁並行(原則⑥先記後寫、鎖內回讀合併):兩頁同時落帳,進度不互相覆蓋,本版本評完', async () => {
         const e = base({ reeval: byTitle(), relate: { reeval: { pageSize: 2 } } })
         e.ctx.deps.settings.ai.parallel = 2
         const r = await e.run()
@@ -821,7 +835,7 @@ describe('unit-relate-reeval', function() {
         assert.deepEqual([r.detail.reevalPages, r.detail.reevalCompleted, n.edgesReviewedChangeAt, n.edgesReviewed], [2, 1, V, ''], JSON.stringify(r.detail))
     })
 
-    it('委派之邊待承辦頁判定後才記已審(終審 D3 sol A11;原則③):同輪兩端皆待重評之對交 id 小者之頁裁——承辦頁缺項 → 委派方不記該邊、本輪不評完;承辦頁判定 → 委派方於收尾補記、評完(含只有委派邊之篇)', async () => {
+    it('委派之邊待承辦頁判定後才記已審(原則③):同輪兩端皆待重評之對交 id 小者之頁裁——承辦頁缺項 → 委派方不記該邊、本輪不評完;承辦頁判定 → 委派方於收尾補記、評完(含只有委派邊之篇)', async () => {
         const mk = (drop, mTries = 0) => env({
             notes: [{ id: 'm', title: '另變更', knowledgeChangedAt: V, reevalTries: mTries }, { id: 'n', title: '變更篇', knowledgeChangedAt: V }, { id: 'q', title: '只有委派邊', knowledgeChangedAt: V }, { id: 'a', title: '甲' }],
             edges: [E('m', 'n', T1), E('m', 'q', T0), E('n', 'a', T0)],
@@ -885,8 +899,10 @@ describe('unit-relate-reeval', function() {
         assert.equal((await e.holds.get(ha)).status, 'open', '前提:甲判不了 → 待判')
         await e.notes.patch('n', { edgesReviewedChangeAt: '' }) // 模擬本版本因故重新待評(其餘三條已審、甲待判中)
         const d = { ...depsOf(e), stores: { notes: e.notes, relations: e.relations, holds: e.holds } }
+        await e.holds.insertNew([{ id: holdKey('edge', 'zz', 'RS5'), object: 'edge', oid: 'zz', std: 'RS5', status: 'open', owner: 'user', reason: 'r', next: 'n', since: '2026-10-05', at: '2026-10-05', tries: 0 }])
         const p = await reevalBaseline(d)
         assert.deepEqual([p.pending, p.unjudged, p.applied, p.waived], [1, 1, 0, 0], '預演:不需裁示、不寫')
+        assert.equal(d.log.lines.filter((l) => l === 'INFO 關聯待判（RS5）：1 筆登錄之時刻無法解析（不比先後）').length, 1, '時刻無法解析之登錄記一行(筆數)')
         await assert.rejects(() => reevalBaseline(d, { apply: true }), { message: 'reevalBaseline 之 opt.apply 須記裁示者與裁示內容（opt.by、opt.ruling）——記為評完而未判是使用者之裁示' })
         await assert.rejects(() => reevalBaseline(d, { apply: true, by: '主審' }), /須記裁示者與裁示內容/, '缺裁示內容')
         assert.equal((await e.notes.get('n')).edgesReviewedChangeAt, '', '拋錯:不寫')
@@ -949,7 +965,7 @@ describe('unit-relate-reeval', function() {
         assert.equal(await e.relations.get(bad.id), null)
     })
 
-    it('AI 改寫之逆(終審 D16;ops/noteOps 之 revertEdgeRevision):重評套用之改型撤回 → 回復改寫前之值(過閘)、重評帳 reverted(含 note、version)、視為 RS5 裁示(該邊之 RS5 待判結案、updatedAt＝現在而本版本不再重評);回復之衝突型邊未經核對 → 登錄 RS4 待判;撤銷(retire)不在列(無寫入值;以 restoreEdge 還原)', async () => {
+    it('AI 改寫之逆(ops/noteOps 之 revertEdgeRevision):重評套用之改型撤回 → 回復改寫前之值(過閘)、重評帳 reverted(含 note、version)、視為 RS5 裁示(該邊之 RS5 待判結案、updatedAt＝現在而本版本不再重評);回復之衝突型邊未經核對 → 登錄 RS4 待判;撤銷(retire)不在列(無寫入值;以 restoreEdge 還原)', async () => {
         const e = base({ reeval: byTitle(), relate: { reeval: { apply: 'all' } } })
         await e.run()
         const d = { stores: { notes: e.notes, relations: e.relations, holds: e.holds, checks: e.checks }, dirs: e.ctx.deps.dirs, clock, log: recLog(), domain: DOMAIN }

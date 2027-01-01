@@ -8,30 +8,31 @@
 // 【兩種模式】allowTypeChange:true(本輪新建之邊、遷移)＝完整全序:可交換、可結合、冪等,並行批次之完成順序
 //   與遷移之處理順序不影響結果;false(跨輪再現)＝既有邊只升不改:只有「衝突勝非衝突」改寫,其餘以庫內為準、來者入 history。
 //   代數性質只在完整全序模式成立。
-// 【寫入:單次原子寫入＋回讀】更新走 patch(集合之 patch 於單次原子寫入內合併現值與新值;replace 為整筆覆寫,
-//   亦為單次原子寫入,但不與並行之他筆改寫合併)。合併對陣列依索引合併,正確之前提:①history 長度只增不減(新提案只新增身分或替換同身分之代表;
-//   勝者換人時舊勝者入 history、新勝者之身分出 history)②每筆 history 鍵集固定、值皆字串(proposalOf)③頂層不需刪鍵。
-//   寫後回讀比對;不符即 replace 再驗,仍不符拋錯(該項落 tries)。
+// 【寫入:單次原子寫入＋回讀】更新走 replace(整筆取代,單次原子寫入;不與並行之他筆改寫合併,故一律在互斥內)。目標值由庫內現值衍生,帶齊既有之鍵;
+//   回讀比對,不符即拋錯(該項落 tries)。history 鍵集固定、值皆字串(proposalOf),使逐欄比對之結果不受寫入路徑影響。
 // 【寫入互斥】「get → merge → 寫」以 createMutex 序列化(同一行程之並行批次);跨行程由執行鎖排除。
 // 【產出鏈】邊記錄另帶 produced／producedHistory／producedHistoryDropped(stores/edgeProvenance;由寫入者給 o.produced,合併本身不讀不比較)。
 //   合併之 changed／visibleChanged 不受其影響(重複再現之提案不因產出時刻不同而每輪重寫);追加只在新建與可見欄位改變之寫入。
-//   patch 之合併對陣列依索引、對物件逐鍵——produced 之鍵集縮減(promptFp 消失)或歷史滿額輪替時回讀不符,依上節走 replace 路徑落庫。
+//   produced 之鍵集縮減(promptFp 消失)與歷史滿額輪替皆靠整筆取代落庫。
 // 【history 浮上再驗(檢定標準 RS1／RS2／RS3)】會讓 history 條目成為現值者只有 mergeEdge 之完整全序模式
 //   (勝出身分之最優代表可為雙方 history 之同身分條目);reviseEdge(現值＝已過閘之裁決提案,舊現值入 history)、renameEdgeTypes(現值留任、
 //   只改型別名,與現值同身分之 history 移出而非升任)、只升不改模式(現值＝庫內現值或來者)皆不會。呼叫端給 o.admit(提案)=>Boolean 時,
 //   浮上之條目須過之才成為現值;不過 → 以該身分之勝方提案本身(來者或庫內現值)為現值,未過者自 history 移出(同一身分只留一筆)。
 // 【理由截短之明示(檢定標準 RS2)】現值之理由經納入閘於句界截短者,邊記 reasonCut＝原字數(整數);現值換成未截短之理由時
-//   記 0(鍵一旦存在即保留,守住「頂層不刪鍵」之寫入前提)。只隨現值走,不入 history(history 鍵集固定);浮上之 history 條目一律記 0。
+//   記 0(鍵一旦存在即保留,不刪)。只隨現值走,不入 history(history 鍵集固定);浮上之 history 條目一律記 0。
 
 import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import pmKeyMutex from 'wsemi/src/pmKeyMutex.mjs'
-import { sha1, strOf, cmp, canonOf } from '../core/capturePackage.mjs'
+import { sha1, strOf, cmp, canonOf, timeOrderOf } from '../core/capturePackage.mjs'
 import { stampEdge } from './edgeProvenance.mjs'
 
 /** 寫入互斥之鍵(本套件只序列化一種資源——邊集合;wsemi 之 pmKeyMutex 依鍵排隊,本套件以固定鍵包裝為單一互斥) */
 const MUTEX_KEY = 'edges'
+
+/** 提案之建立時刻先後(舊到新;比毫秒) */
+const createdOrder = timeOrderOf('createdAt')
 
 /**
  * 邊之身分:無序對雜湊
@@ -96,7 +97,7 @@ export function typeRankOf(vocab) {
 }
 
 /**
- * 提案之欄位(history 與比較用;值一律字串——patch 之 merge 不會以 undefined 覆寫舊值,見檔頭)
+ * 提案之欄位(history 與比較用;值一律字串、鍵集固定,見檔頭)
  *
  * @param {Object} e 輸入邊或提案
  * @returns {Object} 回傳 { from, to, type, reason, createdAt }
@@ -125,7 +126,7 @@ const historyOf = (best, winKey, rank) => [...best.entries()].filter(([k]) => k 
 /** 現值理由之截短原字數(檔頭【理由截短之明示】;非正整數＝未截短) */
 const cutOf = (e) => (Number.isInteger(e?.reasonCut) && e.reasonCut > 0 ? e.reasonCut : 0)
 /**
- * 新現值之 reasonCut:有截短 → 原字數;未截短而舊值已有此鍵 → 0(頂層不刪鍵);皆無 → 不加鍵
+ * 新現值之 reasonCut:有截短 → 原字數;未截短而舊值已有此鍵 → 0(鍵一旦存在即保留);皆無 → 不加鍵
  * @param {Object} out 輸入(並就地修改)新現值
  * @param {Object} stored 輸入庫內之舊值
  * @param {Integer} cut 輸入新現值之截短原字數
@@ -137,7 +138,7 @@ const withCut = (out, stored, cut) => {
 }
 
 /**
- * 兩提案之全序比較:回傳負數＝a 勝
+ * 兩提案之全序比較:回傳負數＝a 勝(型別序→建立時刻早者〔比毫秒,無法解析者最前〕→ from → to → reason)
  *
  * @param {Object} a 輸入提案
  * @param {Object} b 輸入提案
@@ -145,13 +146,13 @@ const withCut = (out, stored, cut) => {
  * @returns {Number} 回傳比較值(0＝同一提案)
  * @example
  * const rank = typeRankOf({ relationTypes: ['甲', '乙'], conflictType: '衝突' })
- * const a = { from: 'a', to: 'b', type: '衝突', reason: 'r', createdAt: 'T2' }
- * const b = { from: 'a', to: 'b', type: '甲', reason: 'r', createdAt: 'T1' }
+ * const a = { from: 'a', to: 'b', type: '衝突', reason: 'r', createdAt: '2026-10-02T00:00:00Z' }
+ * const b = { from: 'a', to: 'b', type: '甲', reason: 'r', createdAt: '2026-10-01T00:00:00Z' }
  * console.log(compareProposals(a, b, rank) < 0, compareProposals(b, a, rank) > 0, compareProposals(a, a, rank))
  * // => true true 0
  */
 export function compareProposals(a, b, rank) {
-    return rank(a.type) - rank(b.type) || cmp(strOf(a.createdAt), strOf(b.createdAt)) || cmp(strOf(a.from), strOf(b.from)) || cmp(strOf(a.to), strOf(b.to)) || cmp(strOf(a.reason), strOf(b.reason))
+    return rank(a.type) - rank(b.type) || createdOrder(a, b) || cmp(strOf(a.from), strOf(b.from)) || cmp(strOf(a.to), strOf(b.to)) || cmp(strOf(a.reason), strOf(b.reason))
 }
 
 /**
@@ -232,7 +233,7 @@ export function mergeEdge(stored, incoming, o = {}) {
 
 /**
  * 裁決之改型／理由更新(重評、衝突核對、既有邊覆核):以裁決提案為新現值,與 mergeEdge 同一身分集合語意——
- *   新勝者之身分自 history 移出、舊勝者入 history、同身分取全序最優;history 長度不減(檔頭寫入前提①),updatedAt＝提案時刻。
+ *   新勝者之身分自 history 移出、舊勝者入 history、同身分取全序最優;history 長度不減,updatedAt＝提案時刻。
  *   同方向同型別之理由更新:身分相同,舊理由不入 history(由重評帳 relate-reeval.jsonl 留存變更前之邊值)。
  *
  * @param {Object} stored 輸入庫內之邊
@@ -260,7 +261,7 @@ export function reviseEdge(stored, proposal, o = {}) {
  * 型別改名之機械改寫(檢定標準 RS1′;詞彙表 relationTypeRenames):現值與 history 之型別依對照改名;id 不變、updatedAt 不動
  *   (改名不是內容變更,重評以 updatedAt 挑邊)。現值恆為原現值(只換型別名;理由與 reasonCut 不變)——改名後與現值同身分之 history
  *   移出而「不升任」為現值(故不會讓 history 之舊理由浮上),history 之間同身分者取全序最優;
- *   history 因此變短時由 writeEdge 之 replace 路徑落庫。
+ *   history 因此變短時靠 writeEdge 之整筆取代落庫。
  *
  * @param {Object} edge 輸入庫內之邊
  * @param {Function} renamed 輸入 (type) => 改名後之型別｜''(非改名表之舊名回 '')
@@ -338,17 +339,17 @@ export function createMutex() {
 }
 
 /**
- * 更新一條既有邊:patch(單次原子寫入之合併)→ 回讀比對;不符即 replace 再驗
+ * 更新一條既有邊:replace(整筆取代,單次原子寫入)→ 回讀比對。目標值由庫內現值衍生(mergeEdge、reviseEdge、型別改名之產物皆帶齊既有之鍵),
+ * 整筆取代才刪得掉已併除之鍵(history、產出鏈);寫入中途失敗時庫內仍為舊值,不留只改了一部分之邊
  *
- * @param {Object} relations 輸入邊集合(get／patch／replace)
- * @param {Object} edge 輸入目標值(mergeEdge 之 edge)
+ * @param {Object} relations 輸入邊集合(get／replace)
+ * @param {Object} edge 輸入目標值(完整之邊,非局部欄位)
  * @returns {Promise} 回傳 Promise，resolve 無回傳值
- * @throws {Error} replace 後回讀仍不符時拋出
+ * @throws {Error} 回讀不符時拋出
  * @example
  * const m = new Map()
  * const relations = {
  *     get: async (id) => m.get(id) ?? null,
- *     patch: async (id, v) => { m.set(id, { ...m.get(id), ...v }) },
  *     replace: async (r) => { m.set(r.id, r) },
  * }
  * const edge = makeEdge({ from: 'a', to: 'b', type: '甲', reason: '理由', nowIso: 'T1' })
@@ -358,16 +359,14 @@ export function createMutex() {
  * // => 新理由
  */
 export async function writeEdge(relations, edge) {
-    await relations.patch(edge.id, edge)
-    if (sameEdge(await relations.get(edge.id), edge)) return
     await relations.replace(edge)
     if (!sameEdge(await relations.get(edge.id), edge)) throw new Error(`關聯邊 ${edge.id} 寫入後回驗不符`)
 }
 
 /**
- * 寫入一條提案:get → mergeEdge → insertNew｜patch(回讀驗證);呼叫端以 createMutex 包住
+ * 寫入一條提案:get → mergeEdge → insertNew｜replace(回讀驗證);呼叫端以 createMutex 包住
  *
- * @param {Object} relations 輸入邊集合(get／insertNew／patch／replace)
+ * @param {Object} relations 輸入邊集合(get／insertNew／replace)
  * @param {Object} incoming 輸入來者提案(makeEdge 之產物)
  * @param {Object} o 輸入 mergeEdge 之選項,另 { produced?:Object(本次之產出者,stores/edgeProvenance 之 make 之產物;新建與可見欄位改變之寫入才追加產出鏈,
  *   其餘原樣;未給即不寫產出鏈) }
@@ -378,7 +377,6 @@ export async function writeEdge(relations, edge) {
  * const relations = {
  *     get: async (id) => m.get(id) ?? null,
  *     insertNew: async (rows) => { rows.forEach((r) => m.set(r.id, r)); return { addCount: rows.length } },
- *     patch: async (id, v) => { m.set(id, { ...m.get(id), ...v }) },
  *     replace: async (r) => { m.set(r.id, r) },
  * }
  * const first = makeEdge({ from: 'a', to: 'b', type: '甲', reason: '理由', nowIso: 'T1' })

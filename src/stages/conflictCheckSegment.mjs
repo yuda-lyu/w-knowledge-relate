@@ -48,13 +48,10 @@
 
 import isarr from 'wsemi/src/isarr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
-import { oneline } from '../core/capturePackage.mjs'
-import { reserveOf, reserveMsOf, reservedAiCallOf, captureCallMsOf } from '../core/capturePackage.mjs'
+import { oneline, absPathOf, reserveOf, reserveMsOf, reservedAiCallOf, captureCallMsOf, STATUS, putHold, resolveHold, listHolds, holdKey, pipelineDueOf } from '../core/capturePackage.mjs'
 import { relateFeatureProblems, relateSeatsOf } from '../core/relateSettings.mjs'
 import { relateRangeOf } from '../core/relateOptions.mjs'
 import { panelSeats, PANEL_WHY_LABELS, settingsSection } from '../core/summarizePackage.mjs'
-import { STATUS } from '../core/capturePackage.mjs'
-import { putHold, resolveHold, listHolds, holdKey, pipelineDueOf } from '../core/capturePackage.mjs'
 import { recordCheck } from '../core/stores/checks.mjs'
 import { makeEdge, persistEdge, addToAdjacency, compareProposals } from '../stores/edgeStore.mjs'
 import { rewriteEdge } from '../stores/edgeRewrite.mjs'
@@ -145,7 +142,7 @@ export async function runConflictCheckSegment(o) {
     const { stores, clock } = ctx.deps
     const nowIso = () => clock.iso8()
     const files = rt.ledgers.files
-    const stateDir = ctx.deps.dirs.state
+    const stateDir = absPathOf(rt.stateDir ?? ctx.deps.dirs.state)
     const seats = settingsSection('runConflictCheckSegment', settings, 'relate.standards.ai') ?? {}
     const det = { rs4Proposals: 0, rs4Holds: 0, rs4HoldsNoSecond: 0, rs4SourceResolved: 0, rs4Stock: 0, rs4Checked: 0, rs4Kept: 0, rs4ReasonFixed: 0, rs4Downgraded: 0, rs4NotSplit: 0, rs4Retired: 0, rs4Undetermined: 0, rs4Quarantined: 0, rs4Retry: 0, rs4StdRejected: 0, rs4StdFixed: 0, rs4StdRetired: 0, rs4SurfaceRejected: 0, rs4Stale: 0, rs4Third: 0, rs4Written: 0, rs4TimeDeferred: false, rs4Aborted: false, rs4Stopped: false, rs4MdMissing: 0, rs4Pending: 0, rs4Done: 0, rs4Total: 0, edges: 0, conflicts: 0, conflictTouchExtracted: 0, edgesChanged: 0 }
     const out = { det, aiCalls: 0, removed: 0, historyOnly: 0 }
@@ -201,7 +198,7 @@ export async function runConflictCheckSegment(o) {
         return retiredLast.get(id)?.reason === 'rs4-quarantine'
     }
     // 過時待判之清掃不分負責者(檔頭);本輪入列者只取負責者為管線或使用者要求重試者
-    for (const h of await listHolds(stores.holds, { status: 'open', std: RS4.std })) {
+    for (const h of await listHolds(stores.holds, { status: 'open', std: RS4.std }, { onUndated: (l) => log.info(`關聯待判（${RS4.std}）：${l.length} 筆登錄之時刻無法解析（不比先後）`) })) {
         const ctxh = h.ctx || {}
         if (h.object === RS4.objectProposal) {
             const cur = rt.adj.get(ctxh.from)?.get(ctxh.to)

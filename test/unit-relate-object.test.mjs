@@ -285,6 +285,8 @@ describe('unit-relate-object', function() {
 
         it('缺 relate 之 detail(或 reports 非物件)→ 回空字串,由通用摘要接手', () => {
             for (const bad of [undefined, null, 'x', 5, {}, { project: { detail: { failed: 1 } } }, { relate: { stats: {} } }]) assert.equal(relateSummaryOf(bad), '', JSON.stringify(bad))
+            // 停用與中止而未開工之子階段(detail 無 targets)亦同
+            for (const detail of [{ disabled: true }, { aborted: true }]) assert.equal(relateSummaryOf({ relate: { stats: {}, detail } }), '', JSON.stringify(detail))
         })
 
         it('第一段「處理 N、關聯 N 條、衝突 N 組（AI N 次）」恆在;各附加段只在其計數 >0 時附上,依序附於句尾(全開之全文逐字)', () => {
@@ -324,6 +326,15 @@ describe('unit-relate-object', function() {
             }
             // 缺投影子階段(自組時)不附其段
             assert.equal(relateSummaryOf({ relate: zero.relate }), '處理 3、關聯 2 條、衝突 1 組（AI 2 次）')
+        })
+
+        it('關聯子階段停用(enabled:false):物件摘要用通用摘要,不印 undefined', async () => {
+            const stages = [
+                { name: 'relate', enabled: false, run: async () => stdReport({ detail: { targets: 9, edges: 9, conflicts: 9 } }) },
+                { name: 'project', run: async () => stdReport({ detail: { failed: 0 } }) },
+            ]
+            const summary = (await createRelateObject({ stages }).run({ deps: {}, log: recLog() })).summary
+            assert.equal(summary, '2/2 段完成（in 0、out 0、fail 0）')
         })
 
         it('物件摘要:全數成功用固定格式,部分失敗(stats.fail>0)句尾附「｜失敗 N」;有子階段失敗者一律通用摘要並列出失敗者,不印 undefined', async () => {

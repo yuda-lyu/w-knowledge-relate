@@ -68,11 +68,8 @@ import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import fsCreateFolder from 'wsemi/src/fsCreateFolder.mjs'
-import { writeFileAtomic } from '../core/capturePackage.mjs'
-import { readMd, mdText, noteMaterialText, mdFrontProblemOf, readNoteFile, replaceNoteFile, NOTE_FILE_CHANGED } from '../core/summarizePackage.mjs'
-import { strictReader, settingsSection, enabledOf, boolOf, funOf } from '../core/summarizePackage.mjs'
-import { STATUS } from '../core/capturePackage.mjs'
-import { resolveHold, waiveHold, holdKey, listHolds, msOfTimeTZParam } from '../core/capturePackage.mjs'
+import { writeFileAtomic, entryExists, uniquePathOf, absPathOf, STATUS, resolveHold, waiveHold, holdKey, listHolds, msOfTimeTZ, msOfTimeTZParam } from '../core/capturePackage.mjs'
+import { readMd, noteMaterialText, mdFrontProblemOf, readNoteFile, replaceNoteFile, NOTE_FILE_CHANGED, rewriteMdText, strictReader, settingsSection, enabledOf, boolOf, funOf } from '../core/summarizePackage.mjs'
 import { checkKey, needsCheck, recordCheck } from '../core/stores/checks.mjs'
 import { typeRankOf, persistEdge, generationMismatchOf, buildAdjacency, sameEdge, edgeId, mergeEdge, domainTypeRenamerOf, makeEdge } from '../stores/edgeStore.mjs'
 import { openRelateLedgers, appendAudit, readAuditRows, LEDGER_FILES } from '../stores/relateLedgers.mjs'
@@ -153,17 +150,14 @@ function opProducedOf(deps, stage) {
 }
 
 /**
- * 兩時刻之先後(以時刻比較;任一無法解析時依字面)
+ * a 是否晚於 b(比毫秒);任一無法解析即判不出,視為可能晚於(保守:多重評一次)
  *
  * @param {String} a 輸入時刻
  * @param {String} b 輸入時刻
- * @returns {Boolean} 回傳 a 是否晚於 b
+ * @returns {Boolean} 回傳 a 是否晚於(或可能晚於)b
  */
 function later(a, b) {
-    const x = Date.parse(a)
-    const y = Date.parse(b)
-    if (Number.isFinite(x) && Number.isFinite(y)) return x > y
-    return String(a ?? '') > String(b ?? '')
+    return !(msOfTimeTZ(a) <= msOfTimeTZ(b))
 }
 
 /**
@@ -257,6 +251,18 @@ function assertOpClock(deps) {
     const at = deps.clock.iso8()
     msOfTimeTZParam(at, 'deps.clock.iso8()', { required: true })
     relateHoldDeadlineOf(at)
+}
+
+/**
+ * deps 之 dirs.state 於呼叫當下定案:相對者轉絕對路徑(維運件之讀寫隔著集合之等待,其後切換工作目錄不得改變落點)
+ *
+ * @param {Object} deps 輸入維運件之 deps
+ * @returns {Object} 回傳原 deps(未給 dirs.state 或已是絕對路徑),或換上定案路徑之淺拷貝
+ */
+function atCallState(deps) {
+    const state = deps?.dirs?.state
+    const abs = absPathOf(state)
+    return abs === state ? deps : { ...deps, dirs: { ...deps.dirs, state: abs } }
 }
 
 /**
@@ -438,14 +444,36 @@ async function clearStaleReview(stores, ids, since) {
 }
 
 /**
- * 封存歸檔(還原或撤銷完成;改名留存,不刪)
+ * 前次還原是否已寫入修正後之 md:現存之全文異於封存副本,且正是以副本判定之修正結果 → 回該次判定(本次沿用、不再寫);否則 null
+ *   (使用者其後改過者亦為 null——照現存之 md 判定,記錄不以手改之值同步)
+ *
+ * @param {Object} gate 輸入筆記標準閘
+ * @param {Object} record 輸入封存之記錄
+ * @param {Object} copy 輸入 readNoteFile(封存副本) 之產物
+ * @param {String} raw 輸入現存 md 之全文
+ * @returns {Promise} 回傳 Promise，resolve 回傳判定(gate.check 之產物)或 null
+ */
+async function writtenBefore(gate, record, copy, raw) {
+    if (!copy.md || raw === copy.raw) return null
+    const std = await gate.check({ record, md: copy.md })
+    return std.mdChanged && rewriteMdText(copy.raw, std.md.front, std.md.body) === raw ? std : null
+}
+
+/**
+ * 封存歸檔(還原或撤銷完成;改名留存,不刪、不覆寫既有之歸檔——同一時戳者加序號)。兩檔之有無皆判得出才改名;md 先、JSON 後:
+ * JSON 是「封存未歸檔」之憑據,中斷於兩者之間者下次執行仍見待處理之封存
  *
  * @param {Object} files 輸入 archiveFilesOf 之產物
  * @param {String} tag 輸入 'restored'｜'undone'
  * @param {String} stamp 輸入時戳
+ * @throws {Error} 任一檔之狀態讀不到時拋出(兩檔皆未改名)
  */
 function settleArchive(files, tag, stamp) {
-    for (const f of [files.json, files.md]) if (fs.existsSync(f)) fs.renameSync(f, f.replace(/(\.\w+)$/, `.${tag}-${stamp}$1`))
+    const present = [files.md, files.json].filter((f) => entryExists(f, '封存'))
+    for (const f of present) {
+        const ext = path.extname(f)
+        fs.renameSync(f, uniquePathOf(`${f.slice(0, -ext.length)}.${tag}-${stamp}`, ext))
+    }
 }
 
 /**
@@ -488,6 +516,7 @@ function settleArchive(files, tag, stamp) {
  * // => false 內容與 b 重複 1 [ 'b' ] null 0
  */
 export async function deleteNote(deps, slug, opt = {}) {
+    deps = atCallState(deps)
     opt = opOptOf('deleteNote', opt)
     if (!isestr(slug)) throw new Error('deleteNote 需要筆記 id')
     const dry = opt.dryRun === true
@@ -514,6 +543,10 @@ export async function deleteNote(deps, slug, opt = {}) {
     const reason = String(opt.reason ?? '').trim() || tombs.reasonOf(slug) || String(prev?.reason || '')
     if (dry) return { slug, dryRun: true, resumed: tomb, reason, edges: mine.length, neighbors, cores }
     if (!reason) throw new Error(`deleteNote 需要刪除理由（opt.reason；記入墓碑與封存）：${slug}`)
+    // 本次會讀寫之 md(筆記 md、封存副本)之有無:讀不到即拋,先於任何寫入
+    const file = note?.file || prev?.record?.file
+    entryExists(file, '筆記 md')
+    entryExists(files.md, '封存之 md 副本')
     const at = clock.iso8()
     // ① 墓碑(時刻＋理由)
     if (!tomb) ledgers.tombstones.add(slug, at, reason)
@@ -524,7 +557,7 @@ export async function deleteNote(deps, slug, opt = {}) {
         const mineReverse = ledgers.reverse.pairs().filter((p) => p.o === slug || p.n === slug)
         const byPair = new Map([...(prev?.reverse || []), ...mineReverse].map((p) => [`${p.o}|${p.n}`, p]))
         writeFileAtomic(files.json, JSON.stringify({ deletedAt: prev?.deletedAt || at, reason: prev?.reason || reason, record: note, edges: [...byEdge.values()], reverse: [...byPair.values()] }, null, 2))
-        if (isestr(note.file) && fs.existsSync(note.file)) fs.copyFileSync(note.file, files.md)
+        if (entryExists(note.file, '筆記 md')) fs.copyFileSync(note.file, files.md)
     }
     // ③ 鄰居待投影＋總覽待重建(帳之 touch;先記後寫)
     ledgers.touch(neighbors)
@@ -538,9 +571,8 @@ export async function deleteNote(deps, slug, opt = {}) {
         if (await stores.notes.get(slug)) throw new Error(`筆記記錄 ${slug} 刪除後回驗仍在`)
     }
     // ⑥ 刪 md(路徑取記錄,續作時取封存;與封存副本相同者才刪——不同者非本次刪除之物,留著並回報)
-    const file = note?.file || prev?.record?.file
     let mdLeft = false
-    if (isestr(file) && fs.existsSync(file) && fs.existsSync(files.md)) {
+    if (entryExists(file, '筆記 md') && entryExists(files.md, '封存之 md 副本')) {
         if (fs.readFileSync(file).equals(fs.readFileSync(files.md))) fs.rmSync(file, { force: true })
         else mdLeft = true
     }
@@ -593,13 +625,13 @@ export async function deleteNote(deps, slug, opt = {}) {
  * // => true false true true 0 false
  */
 export async function deletionStatusOf(deps, slug, o = {}) {
+    deps = atCallState(deps)
     const given = strictReader('deletionStatusOf', o, 'o', ['edges']).strict('edges', null, isarr, 'an array')
     const arc = readArchive(archiveFilesOf(deps.dirs.state, slug).json)
     const record = !!(await deps.stores.notes.get(slug))
     const tombstone = openDeletions(deps.dirs.state).has(slug)
     const edges = (given || await deps.stores.relations.select()).filter((e) => e.from === slug || e.to === slug).length
-    const file = arc?.record?.file
-    const md = isestr(file) && fs.existsSync(file)
+    const md = entryExists(arc?.record?.file, '筆記 md')
     return { record, tombstone, archive: !!arc, edges, md, complete: !record && tombstone && !!arc && edges === 0 && !md }
 }
 
@@ -645,6 +677,7 @@ export async function deletionStatusOf(deps, slug, o = {}) {
  * // => false
  */
 export async function undoDeleteNote(deps, slug, opt = {}) {
+    deps = atCallState(deps)
     opt = opOptOf('undoDeleteNote', opt)
     if (!isestr(slug)) throw new Error('undoDeleteNote 需要筆記 id')
     const domain = domainOf(deps, 'undoDeleteNote')
@@ -678,12 +711,15 @@ export async function undoDeleteNote(deps, slug, opt = {}) {
         },
         same: sameEdge,
     })
+    // md 與封存副本之有無:讀不到即拋,先於任何寫入(讀不到不當成不在——照寫即蓋掉現存之 md,照略即遺失副本)
+    const mdFile = isestr(arc.record.file) ? arc.record.file : ''
+    const hasMd = entryExists(mdFile, '筆記 md')
+    const hasCopy = entryExists(files.md, '封存之 md 副本')
     // 先記後寫:本篇與鄰居記待投影、總覽待重建
     ledgers.touch([slug, ...plan.neighbors])
     // md:不在 → 自封存副本原樣放回(原子寫);在而與副本不同 → 不覆寫(報衝突)
-    const mdFile = isestr(arc.record.file) ? arc.record.file : ''
-    if (mdFile && fs.existsSync(files.md)) {
-        if (!fs.existsSync(mdFile)) writeFileAtomic(mdFile, fs.readFileSync(files.md, 'utf8')) // 副本為本套件所寫之 UTF-8 文字,以字串回寫即逐位元組相同
+    if (mdFile && hasCopy) {
+        if (!hasMd) writeFileAtomic(mdFile, fs.readFileSync(files.md, 'utf8')) // 副本為本套件所寫之 UTF-8 文字,以字串回寫即逐位元組相同
         else if (!fs.readFileSync(mdFile).equals(fs.readFileSync(files.md))) out.mdConflict = true
     }
     // 記錄:不在 → 原樣放回;在者(半刪或前次撤銷已放回)不動
@@ -758,6 +794,7 @@ export async function undoDeleteNote(deps, slug, opt = {}) {
  * // => false 1 [] [ 'b' ] 1 甲
  */
 export async function restoreNote(deps, slug, opt = {}) {
+    deps = atCallState(deps)
     opt = opOptOf('restoreNote', opt)
     if (!isestr(slug)) throw new Error('restoreNote 需要筆記 id')
     const domain = domainOf(deps, 'restoreNote')
@@ -789,19 +826,29 @@ export async function restoreNote(deps, slug, opt = {}) {
     let rec = rec0 || arc.record
     let std = null
     let mdNext = null
-    // 現存之 md 之全文(判定所讀者;寫回時比對之基準);null＝不在
+    // 現存之 md 之全文(判定所讀者;寫回時比對之基準);null＝不在。copyRaw 為封存副本之全文(原本不在者以之為改寫之底本)
     let mdBase = null
+    let copyRaw = null
+    // 前次執行已寫入 md 之判定(本次不再寫)
+    let prior = null
+    // md 與封存副本之有無:讀不到即拋,先於任何寫入(讀不到不當成不在)
+    const hasMd = entryExists(mdFile, '筆記 md')
+    const hasCopy = entryExists(files.md, '封存之 md 副本')
     if (!rec0) {
-        const src = mdFile && fs.existsSync(mdFile) ? readNoteFile(mdFile) : null
-        const srcMd = src ? mdFile : (fs.existsSync(files.md) ? files.md : '')
+        const src = hasMd ? readNoteFile(mdFile) : null
+        const copy = hasCopy ? readNoteFile(files.md) : null
+        const srcMd = src ? mdFile : (copy ? files.md : '')
         mdBase = src ? src.raw : null
-        const mdRead = src ? src.md : (srcMd ? readMd(srcMd) : null)
+        copyRaw = copy?.raw ?? null
+        const mdRead = src ? src.md : (copy ? copy.md : null)
         const gate = deps.noteGate || null
         if (!gate) deps.log?.warn?.(`還原筆記 ${slug}：未注入筆記標準閘（deps.noteGate），筆記本身未經筆記標準`)
         else {
             const md0 = mdRead
             if (!md0) throw new Error(`還原筆記 ${slug}：封存之 md 讀不到，無法以筆記標準判定`)
-            std = await gate.check({ record: rec, md: md0 })
+            // 前次執行已寫入修正後之 md 而記錄未入庫(中斷於兩者之間):現存之 md 即由封存副本修正而得者——仍以副本判定,記錄之同步欄位依修正後之值
+            prior = src && copy ? await writtenBefore(gate, rec, copy, src.raw) : null
+            std = prior || await gate.check({ record: rec, md: md0 })
             if (std.violations.length && opt.withHolds !== true) {
                 const msg = `筆記 ${slug} 確定性修正後仍未達筆記標準（${std.violations.map((r) => `${r.std} ${r.detail}`).join('；').slice(0, 300)}）——不還原；${RELATE_API_HINT.withHolds}`
                 if (!dry) throw new Error(msg)
@@ -854,13 +901,14 @@ export async function restoreNote(deps, slug, opt = {}) {
     ledgers.touch([slug, ...plan.neighbors])
     if (!rec0) {
         // md(修正後者寫入;不在者自封存副本放回):現存者比對後才寫,原本不在而已出現者不覆寫(檔頭【寫回既有之筆記 md】)
-        if (mdFile && std?.mdChanged) {
-            const text = mdText(std.md.front, std.md.body)
-            const written = mdBase === null ? !fs.existsSync(mdFile) : replaceNoteFile(mdFile, mdBase, text)
+        if (mdFile && std?.mdChanged && !prior) {
+            // 以原全文為底改寫:本套件不認得之屬性鍵與註解原樣保留
+            const text = rewriteMdText(mdBase ?? copyRaw, std.md.front, std.md.body)
+            const written = mdBase === null ? !entryExists(mdFile, '筆記 md') : replaceNoteFile(mdFile, mdBase, text)
             if (!written) throw new Error(`還原筆記 ${slug}：${NOTE_FILE_CHANGED}`)
             if (mdBase === null) writeFileAtomic(mdFile, text)
         }
-        else if (mdFile && !fs.existsSync(mdFile) && fs.existsSync(files.md)) writeFileAtomic(mdFile, fs.readFileSync(files.md, 'utf8'))
+        else if (mdFile && hasCopy && !entryExists(mdFile, '筆記 md')) writeFileAtomic(mdFile, fs.readFileSync(files.md, 'utf8'))
         const ins = await stores.notes.insertNew([rec])
         if (ins.addCount !== 1) throw new Error(`筆記記錄 ${slug} 還原失敗`)
     }
@@ -916,6 +964,7 @@ export async function restoreNote(deps, slug, opt = {}) {
  * // => 1 1 0
  */
 export async function pruneDangling(deps, opt = {}) {
+    deps = atCallState(deps)
     opt = opOptOf('pruneDangling', opt)
     const domain = opt.apply === true ? domainOf(deps, 'pruneDangling') : null
     const { stores, clock } = deps
@@ -980,6 +1029,7 @@ export async function pruneDangling(deps, opt = {}) {
  * // => true true
  */
 export async function projectAll(deps, opt = {}) {
+    deps = atCallState(deps)
     opt = opOptOf('projectAll', opt)
     domainOf(deps, 'projectAll')
     const { stores } = deps
@@ -1029,6 +1079,7 @@ export async function projectAll(deps, opt = {}) {
  * // => [ [ 'baseline', 'semi', 1 ] ]
  */
 export async function reevalBaseline(deps, opt = {}) {
+    deps = atCallState(deps)
     opt = opOptOf('reevalBaseline', opt)
     const apply = opt.apply === true
     const by = String(opt.by ?? '').trim()
@@ -1052,7 +1103,7 @@ export async function reevalBaseline(deps, opt = {}) {
     const byId = new Map(all.map((n) => [n.id, n]))
     const leftOf = (n) => reviewEdgesOf(n, { adj, byId, isTombstoned: (id) => tombs.has(id) }).edges.length
     const holds = deps.stores.holds
-    const openRs5 = holds ? await listHolds(holds, { status: 'open', std: RS5.std }) : []
+    const openRs5 = holds ? await listHolds(holds, { status: 'open', std: RS5.std }, { onUndated: (l) => deps.log?.info?.(`關聯待判（${RS5.std}）：${l.length} 筆登錄之時刻無法解析（不比先後）`) }) : []
     for (const n of notes) out.unjudged += leftOf(n)
     if (!apply) return out
     const at = deps.clock.iso8()
@@ -1170,6 +1221,7 @@ export async function reevalRequeue(deps, opt = {}) {
  * // => 稽核最後一筆為已還原
  */
 export async function restoreEdge(deps, id, opt = {}) {
+    deps = atCallState(deps)
     opt = opOptOf('restoreEdge', opt)
     const domain = domainOf(deps, 'restoreEdge')
     const conflictCheck = conflictCheckOf(deps, opt, 'restoreEdge')
@@ -1239,7 +1291,7 @@ function lastRevisionOf(stateDir, id) {
         }
     }
     const t = (x) => {
-        const n = Date.parse(String(x.row.at ?? ''))
+        const n = msOfTimeTZ(x.row.at)
         return Number.isFinite(n) ? n : 0
     }
     rows.sort((a, b) => t(a) - t(b))
@@ -1322,6 +1374,7 @@ async function revertedStandards(deps, edge, notes, o) {
  * // => 最後一筆已是撤回（其後無新改寫）
  */
 export async function revertEdgeRevision(deps, id, opt = {}) {
+    deps = atCallState(deps)
     opt = opOptOf('revertEdgeRevision', opt)
     const domain = domainOf(deps, 'revertEdgeRevision')
     const conflictCheck = conflictCheckOf(deps, opt, 'revertEdgeRevision')
@@ -1340,15 +1393,20 @@ export async function revertEdgeRevision(deps, id, opt = {}) {
     if (row.outcome === REVERTED_OUTCOME) return no('最後一筆已是撤回（其後無新改寫）')
     const cur = await stores.relations.get(id)
     if (!cur) return no(`邊不在（已撤出；${RELATE_API_HINT.restoreEdge}）`)
-    if (String(cur.type) !== String(row.written.type) || String(cur.reason) !== String(row.written.reason)) return no('現值已非該次改寫之結果（其後另被改動，不覆寫）')
+    const sameAs = (v) => String(cur.type) === String(v?.type) && String(cur.reason) === String(v?.reason)
+    const written = sameAs(row.written)
     const pre = row.edge
     const [a, b] = [await stores.notes.get(pre.from), await stores.notes.get(pre.to)]
-    if (!a || !b) return no('端點筆記不在（已刪除）')
-    const pair = new Map([[pre.from, a], [pre.to, b]])
+    const pair = a && b ? new Map([[pre.from, a], [pre.to, b]]) : null
     const now = deps.clock.iso8()
-    const g = gateRestore(makeEdge({ from: pre.from, to: pre.to, type: pre.type, reason: pre.reason, nowIso: now }), domain, pair, undefined, deps.locale)
+    const g = pair ? gateRestore(makeEdge({ from: pre.from, to: pre.to, type: pre.type, reason: pre.reason, nowIso: now }), domain, pair, undefined, deps.locale) : null
+    // 上次撤回中斷於邊已改寫、段帳未追加之間(現值已是撤回會寫入之值而帳仍為套用):續作——不再改寫,補結案與帳列
+    const resumed = !written && g?.ok === true && sameAs(g.edge)
+    if (!written && !resumed) return no('現值已非該次改寫之結果（其後另被改動，不覆寫）')
+    if (!pair) return no('端點筆記不在（已刪除）')
     if (!g.ok) return no(`改寫前之值未達檢定標準：${g.reasons.join('；')}`)
-    const from = { type: cur.type, reason: cur.reason }
+    // 撤回前之值(AI 寫入者):續作時取自帳列
+    const from = resumed ? { type: row.written.type, reason: row.written.reason } : { type: cur.type, reason: cur.reason }
     const to = { type: g.edge.type, reason: g.edge.reason }
     const std = ledger.std
     const isConflict = g.edge.type === domain.conflictType
@@ -1358,18 +1416,24 @@ export async function revertEdgeRevision(deps, id, opt = {}) {
     // 產出鏈:撤回＝可見內容換回改寫前之值,故撤銷該次改寫所留之產出鏈(不追加新紀錄;produced＝現行可見內容之產出者)。取法見 stores/edgeProvenance 檔頭【撤銷而非追加】:
     //   稽核列 edge 帶改寫前之三欄者原樣換回(how 'row');否則由現行邊判(how 'history'),判不了則不動並帶原因字樣(PRODUCED_UNDO_WHY)
     const undo = producedUndoPlanOf(cur, row, EDGE_PRODUCED_STAGES[ledger.key])
-    const producedUndo = { done: undo.done, how: undo.how, ...(undo.why ? { why: undo.why } : {}) }
-    if (opt.apply !== true) return { ...base, revertible: true, reason: '', applied: false, from, to, fixes: g.fixes, producedUndo, ...(await revertedStandards(deps, g.edge, pair, { ...std0, apply: false })) }
+    // 續作時邊之產出鏈已於前次改寫一併撤銷:現行 produced 非該段之階段者即已撤;其他判不了之原因照記
+    const producedUndo = resumed && (undo.done || undo.why === 'stage-mismatch')
+        ? { done: true, how: isobj(row.edge?.produced) ? 'row' : isobj(cur.produced) ? 'history' : 'none' }
+        : { done: undo.done, how: undo.how, ...(undo.why ? { why: undo.why } : {}) }
+    const more = resumed ? { resumed: true } : {}
+    if (opt.apply !== true) return { ...base, revertible: true, reason: '', applied: false, from, to, fixes: g.fixes, producedUndo, ...more, ...(await revertedStandards(deps, g.edge, pair, { ...std0, apply: false })) }
     // 裁示須記檢核紀錄(否則存量佇列再核對而迴圈):任何寫入前驗
     if (ruling && !stores.checks) throw new Error(`revertEdgeRevision 撤回${ledger.label}之改寫即裁示（${std.std}），須 stores.checks 記檢核紀錄——否則存量佇列會再核對而迴圈`)
     // 改寫(兩端記待投影、總覽待重建、衝突降級事件、AI 寫入之值入 history、updatedAt＝現在;與各段之改寫同一件)
     // 產出鏈三欄換成改寫前之值(undo.restore;null＝判不了、不動)
-    const w = await rewriteEdge({ relations: stores.relations, ledgers, stateDir: deps.dirs.state }, cur, g.edge, { rank: typeRankOf(domain), at: now, conflictTypes: domain.conflictTypeNames, hasNote: (x) => pair.has(x), ...(undo.restore ? { restoreProduced: undo.restore } : {}) })
+    const w = resumed
+        ? { edge: cur }
+        : await rewriteEdge({ relations: stores.relations, ledgers, stateDir: deps.dirs.state }, cur, g.edge, { rank: typeRankOf(domain), at: now, conflictTypes: domain.conflictTypeNames, hasNote: (x) => pair.has(x), ...(undo.restore ? { restoreProduced: undo.restore } : {}) })
     const st = await revertedStandards(deps, w.edge, pair, { ...std0, apply: true })
-    appendAudit(ledgers.files[ledger.key], { at: now, entry: 'user', edgeId: id, edge: { from: cur.from, to: cur.to, type: cur.type, reason: cur.reason }, outcome: REVERTED_OUTCOME, revertOf: row.at, written: { type: w.edge.type, reason: w.edge.reason }, producedUndo, ...(ledger.key === 'reeval' ? { note: row.note, version: row.version } : {}) })
+    appendAudit(ledgers.files[ledger.key], { at: now, entry: 'user', edgeId: id, edge: { from: cur.from, to: cur.to, type: from.type, reason: from.reason }, outcome: REVERTED_OUTCOME, revertOf: row.at, written: { type: w.edge.type, reason: w.edge.reason }, producedUndo, ...(ledger.key === 'reeval' ? { note: row.note, version: row.version } : {}) })
     let projected = null
     if (opt.project !== false) projected = await projectNotes(deps, [cur.from, cur.to], { ledger: ledgers.dirty })
-    return { ...base, revertible: true, reason: '', applied: true, from, to, fixes: g.fixes, producedUndo, ...st, projected }
+    return { ...base, revertible: true, reason: '', applied: true, from, to, fixes: g.fixes, producedUndo, ...more, ...st, projected }
 }
 
 export default { deleteNote, deletionStatusOf, undoDeleteNote, restoreNote, pruneDangling, projectAll, reevalBaseline, reevalRequeue, restoreEdge, revertEdgeRevision }

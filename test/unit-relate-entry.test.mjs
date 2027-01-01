@@ -66,6 +66,21 @@ describe('unit-relate-entry', function() {
         assert.match(skeleton, /^composeNamespaces\("#\d+#",\s*NAMESPACES\)/m, '須於模組頂層呼叫(載入時執行)')
     })
 
+    it('公開模組之預設匯出為物件者:鍵即該模組具名匯出之名稱,值為同一實體(新增具名匯出須同列於預設匯出)', async () => {
+        const bad = []
+        let checked = 0
+        for (const f of libraryFiles()) {
+            const ns = await import(pathToFileURL(path.join(PKG, 'src', f)).href)
+            const def = ns.default
+            if (def === null || typeof def !== 'object') continue
+            checked++
+            const named = Object.keys(ns).filter((k) => k !== 'default').sort()
+            if (JSON.stringify(Object.keys(def).sort()) !== JSON.stringify(named) || named.some((k) => def[k] !== ns[k])) bad.push(f)
+        }
+        assert.ok(checked >= 20, `受檢模組過少(掃描失效):${checked}`)
+        assert.deepEqual(bad, [])
+    })
+
     it('入口成員皆有定義(無 undefined 成員)', () => {
         for (const [k, v] of Object.entries(WKnowledgeRelate)) assert.notEqual(v, undefined, k)
     })

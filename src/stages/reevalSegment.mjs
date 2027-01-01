@@ -39,15 +39,10 @@
 // 【否決】本版本正向段以新內容又選中之鄰居(relatedPicks),撤銷一票否決——同一版本之兩次判斷互相矛盾時不撤。
 
 import isarr from 'wsemi/src/isarr.mjs'
-import { oneline } from '../core/capturePackage.mjs'
-import { readMd, summaryTextOf, strictReader } from '../core/summarizePackage.mjs'
-import { runAiBatchStage } from '../core/summarizePackage.mjs'
-import { defineMw, applyTaps, makeMsg, count, runChainOverMsgs, cmp } from '../core/capturePackage.mjs'
-import { reserveOf, reserveMsOf, reservedAiCallOf, captureCallMsOf } from '../core/capturePackage.mjs'
+import { oneline, absPathOf, defineMw, applyTaps, makeMsg, count, runChainOverMsgs, cmp, timeOrderOf, reserveOf, reserveMsOf, reservedAiCallOf, captureCallMsOf, listHolds, putHold, resolveHold, holdKey, retryRequestedOf } from '../core/capturePackage.mjs'
+import { readMd, summaryTextOf, strictReader, runAiBatchStage, needThird, PANEL_WHY, PANEL_WHY_LABELS } from '../core/summarizePackage.mjs'
 import { relateFeatureProblems, relateSeatOf } from '../core/relateSettings.mjs'
 import { RELATE_STAGE_OPT_KEYS, relateRangeOf } from '../core/relateOptions.mjs'
-import { needThird, PANEL_WHY, PANEL_WHY_LABELS } from '../core/summarizePackage.mjs'
-import { listHolds, putHold, resolveHold, holdKey, retryRequestedOf } from '../core/capturePackage.mjs'
 import { makeEdge } from '../stores/edgeStore.mjs'
 import { appendAudit } from '../stores/relateLedgers.mjs'
 import { retireEdge } from '../stores/edgeRetire.mjs'
@@ -74,6 +69,9 @@ async function closeNoteHold(holds, noteId, at) {
     const cur = await holds.get(holdKey(RS5.objectNote, noteId, RS5.std))
     return cur?.status === 'open' && !!(await resolveHold(holds, cur.id, { how: '本版本既有邊已評完', at }))
 }
+
+/** 重評之序:內容變更時刻舊到新(比毫秒;無法解析者最前) */
+const byVersion = timeOrderOf('knowledgeChangedAt')
 
 /** 單評回覆之形狀(調度層之 check):陣列,且至少一項帶整數 index 與 verdicts 陣列 */
 const checkSingle = (d) => Array.isArray(d) && d.some((it) => Number.isInteger(it?.index) && Array.isArray(it?.verdicts))
@@ -495,6 +493,7 @@ export async function runReevalSegment(o) {
     const { reevalPerRun: perRun, reevalGuard: guard, reevalMaxTries: maxTries, reevalPageSize: pageSize, reevalPagesPerRun: pagesPerRun, reevalApply: apply, parallel } =
         relateRangeOf('runReevalSegment', ['reevalPerRun', 'reevalGuard', 'reevalMaxTries', 'reevalPageSize', 'reevalPagesPerRun', 'reevalApply', 'parallel'], opt, settings)
     if (perRun === 0) return null
+    const stateDir = absPathOf(rt.stateDir ?? ctx.deps.dirs?.state) // 撤出與改寫之稽核、事件帳落點(第一次等待之前定案)
     // 席位與保留時間:於任何讀寫之前驗完(給錯者不得等到待判與進度已改寫才拋)。席位沿用之唯一規則為 core/relateSettings 之 relateSeatOf
     //   (first 未設即 relate.ai、second 未設即 first)
     const seatA = relateSeatOf(settings, 'reeval.first')
@@ -517,7 +516,7 @@ export async function runReevalSegment(o) {
     const heldEdges = new Set()
     {
         const byNote = new Map(allNotes.map((n) => [n.id, n]))
-        for (const h of await listHolds(holds, { std: RS5.std })) {
+        for (const h of await listHolds(holds, { std: RS5.std }, { onUndated: (l) => log.info(`關聯待判（${RS5.std}）：${l.length} 筆登錄之時刻無法解析（不比先後）`) })) {
             if (h.status === 'resolved') continue
             const n = byNote.get(h.object === RS5.objectEdge ? h.ctx?.note : h.oid)
             if (h.status === 'waived') {
@@ -553,7 +552,7 @@ export async function runReevalSegment(o) {
         return { det, aiCalls: 0, aiAttempts: 0, fail: 0 }
     }
     const notesPatch = notesPatch0
-    const order = pending.sort((a, b) => (a.reevalTries || 0) - (b.reevalTries || 0) || cmp(String(a.knowledgeChangedAt), String(b.knowledgeChangedAt)) || cmp(a.id, b.id))
+    const order = pending.sort((a, b) => (a.reevalTries || 0) - (b.reevalTries || 0) || byVersion(a, b) || cmp(a.id, b.id))
     const selected = []
     const summaries = new Map() // 目標之一句話重點全文(讀自 md;記錄之 summary 有字數上限)
     const mdMissing = []
@@ -618,7 +617,13 @@ export async function runReevalSegment(o) {
     let thirdCalls = 0
     let thirdStopped = false
     const seg = {
-        nowIso: () => ctx.deps.clock.iso8(), files: rt.ledgers.files, stateDir: ctx.deps.dirs.state, apply, coSelected, summaryOf: (id) => summaries.get(id) || '', heldEdges,
+        nowIso: () => ctx.deps.clock.iso8(),
+        files: rt.ledgers.files,
+        stateDir,
+        apply,
+        coSelected,
+        summaryOf: (id) => summaries.get(id) || '',
+        heldEdges,
         // 本輪已判定之邊(委派方據以記已審;檔頭【進度】)
         reviewedEdges: new Set(),
         // 第三席(relate.reeval.ai.third;有設才叫):只送前兩票未成立而可成立之邊;回 { byEdge, provider }｜{ stopped:true }｜null——

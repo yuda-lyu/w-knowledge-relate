@@ -2,7 +2,7 @@
 //   (不帶 .test. 中綴:共用層)
 //
 // 【一格】(作業, 第 k 個動作, 失敗之方式, 兩次之間有無他處之改動)。失敗之方式:throw 只壞該動作、kill 自該動作起全部不生效(＝行程中止);注入件取自摘要套件
-//   (faultKit,經 summarizeForTest)。兩次執行之時刻不同(與正式之重跑相同);opt.again 給了者第二次亦失敗,第三次才正常。兩次之間之改動依作業而定(CHANGES)。
+//   (faultKit,經 captureForTest)。兩次執行之時刻不同(與正式之重跑相同);opt.again 給了者第二次亦失敗,第三次才正常。兩次之間之改動依作業而定(CHANGES)。
 // 【判準:無他處改動】執行完之邊、待判、檢核紀錄、下游之快照、處置帳之有效列(序號除外)、狀態檔,以及交給呼叫端之結果(各次有回傳者之聯集:受影響之
 //   筆記、待判、結案、帳列)皆與一次做完者相同;時刻以固定字樣取代後再比。逐列交付者每次呼叫之回傳各自交付:中止之前已回傳者呼叫端已收到,中止所在之那一次不算。
 // 【判準:有他處改動】兩次之間把每條 RS3 邊之理由另改、把未結之待判一律豁免:兩者於再執行之後皆須原樣留著(不被覆寫、不被重開)。
@@ -16,7 +16,8 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
-import { deepStore, withFault, writeMd } from './summarizeForTest.mjs'
+import { deepStore, withFault } from './captureForTest.mjs'
+import { writeMd } from './summarizeForTest.mjs'
 import { isDirectRun, STATUS } from '../../src/core/capturePackage.mjs'
 import { createRelateDomain } from '../../src/domain/relateDomain.mjs'
 import { makeEdge } from '../../src/stores/edgeStore.mjs'

@@ -2,7 +2,7 @@
 //   以及候選分數之單一規則(candidateScoreOf:正向之候選挑選、反向之資格、輪巡之排名同讀)
 //
 // 【資格】score(o,n) ＞ kth(o) 且 ≥ 共享一個概念鍵之分數(MIN_SHARED_SCORE)、o 已完成正向評估且其時刻早於 n 之內容時刻(createdAt 或
-//   knowledgeChangedAt;o 評估時 n 尚不存在或尚是舊內容,故從未判過這一對)、o 不在 n 之正向候選內(n 已判過)、兩者無邊、o 非 n 之衝突鄰居。
+//   knowledgeChangedAt;o 評估時 n 尚不存在或尚是舊內容,故從未判過這一對;先後比毫秒,任一時刻無法解析即判不出而不列)、o 不在 n 之正向候選內(n 已判過)、兩者無邊、o 非 n 之衝突鄰居。
 //   嚴格大於:舊筆記之第 K 名常是只共享 1 個樞紐概念之大量同分者,≥ 會讓所有共享該概念之新筆記以「較新」擠入——不是相關性,
 //   且待處理對隨新筆記數放大。
 // 【kth 與正向同一候選規則】kth(o)＝以 candidateScoreOf(共享正規化概念鍵×10＋同類別 1)、排除自身與 o 之衝突鄰居,第 K 名之分數;
@@ -11,6 +11,7 @@
 
 import isarr from 'wsemi/src/isarr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
+import { msOfTimeTZ } from '../core/capturePackage.mjs'
 import { strictReader, countOf, funOf } from '../core/summarizePackage.mjs'
 import { isRelated } from './relatedNotes.mjs'
 
@@ -42,11 +43,12 @@ const MIN_SHARED_SCORE = candidateScoreOf(1, false)
  * @returns {Object} 回傳 { scoresFor(id):Map(他篇 id → 分數,只含共享鍵者), kthOf(id):Number, pairsFor(n, ctx):Array<{o,n,score}> }
  * @throws {Error} o 給了而非物件、含不認得之鍵、o.K 給了而非正整數、o.excludeOf 給了而非函數時拋出(K 給錯而以 1 計者,資格之門檻全變)
  * @example
+ * const day = (d) => `2026-10-0${d}T00:00:00+08:00`
  * const notes = [
- *     { id: 'old', category: 'c', concepts: ['x', 'y'], relatedAt: '2026-10-01', createdAt: '2026-10-01' },
- *     { id: 'p1', category: 'c', concepts: ['x'], relatedAt: '2026-10-01', createdAt: '2026-10-01' },
- *     { id: 'p2', category: 'c', concepts: ['y'], relatedAt: '2026-10-01', createdAt: '2026-10-01' },
- *     { id: 'n', category: 'c', concepts: ['x', 'y'], relatedAt: '', createdAt: '2026-10-05' },
+ *     { id: 'old', category: 'c', concepts: ['x', 'y'], relatedAt: day(1), createdAt: day(1) },
+ *     { id: 'p1', category: 'c', concepts: ['x'], relatedAt: day(1), createdAt: day(1) },
+ *     { id: 'p2', category: 'c', concepts: ['y'], relatedAt: day(1), createdAt: day(1) },
+ *     { id: 'n', category: 'c', concepts: ['x', 'y'], relatedAt: '', createdAt: day(5) },
  * ]
  * const idx = createReverseIndex(notes, { keysOf: (note) => new Set(note.concepts), K: 2 })
  * console.log(idx.scoresFor('n'), idx.kthOf('old'))
@@ -112,14 +114,15 @@ export function createReverseIndex(notes, o) {
      * @returns {Array} 回傳 [{ o, n, score }](依分數降冪)
      */
     const pairsFor = (n, c) => {
-        const contentAt = String(n.knowledgeChangedAt || n.createdAt || '')
+        const contentMs = msOfTimeTZ(n.knowledgeChangedAt || n.createdAt)
         const forward = c.forward instanceof Set ? c.forward : new Set()
         const nConf = isfun(c.conflictOf) ? c.conflictOf(n.id) : new Set()
         const out = []
         for (const [oid, score] of scoresFor(n.id)) {
             if (score < MIN_SHARED_SCORE) continue
             const old = byId.get(oid)
-            if (!isRelated(old) || !(String(old.relatedAt) < contentAt)) continue
+            // 舊筆記之評估須實際早於新筆記之內容時刻;任一無法解析即判不出(NaN 之比較皆為否)——不產生
+            if (!isRelated(old) || !(msOfTimeTZ(old.relatedAt) < contentMs)) continue
             if (forward.has(oid) || nConf.has(oid) || (isfun(c.hasEdge) && c.hasEdge(oid, n.id))) continue
             if (score > kthOf(oid)) out.push({ o: oid, n: n.id, score })
         }

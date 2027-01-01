@@ -19,8 +19,11 @@ export {
     resolveLocale, scriptOf, scriptApplies, SCRIPT_NA_DETAIL,
     sha1, cutAtBoundary, cutAtChar, slugSuffixOf, SLUG_SUFFIX_CHARS,
     oneline, readJson, writeFileAtomic, strOf, textValueOf, strictTextOf, cmp, canonOf, sameValue, unknownKeysProblem, isDirectRun,
-    // 帶時差之時刻字串之判準(接受時刻字串之公開參數與設定同一判準:寫入前驗用 msOfTimeTZParam,比對已存值用 msOfTimeTZ)
-    msOfTimeTZ, msOfTimeTZParam,
+    // 帶時差之時刻字串之判準(接受時刻字串之公開參數與設定同一判準:寫入前驗用 msOfTimeTZParam,比對已存值用 msOfTimeTZ);
+    // 依時刻欄排序之比較器(timeOrderOf:比毫秒,無法解析者位置固定,不退回比字面)
+    msOfTimeTZ, msOfTimeTZParam, timeOrderOf,
+    // 不覆寫既有之檔名(uniquePathOf:同名者加序號);路徑之有無——只有確定不存在才回否,讀不到即拋(entryExists)
+    uniquePathOf, entryExists,
     // ── ② 設定合併規則、席位表、詞彙(抓取共用之鍵;詞彙表解析之共用件——頭之政策、子集、guide 之合併、改名鏈)──
     mergeSettingsGroup, cloneSettingsDefault, seatsFrom, seatLabelsFrom,
     resolveVocab as resolveCaptureVocab, captureVocabDefaultOf, CAPTURE_VOCAB_KEYS, kbLabelOf, pickCaptureVocab, vocabHeadOf, pickVocabKeys, mergeGuideFields, renameChainProblems,
@@ -33,16 +36,18 @@ export {
     //   執行期件、domain 工廠同一份:覆寫之 ctx、可覆寫成員、鍵之歸屬與子集〕與其和注入 domain 之衝突、domain 之注入與合併、cfg.data 之鍵集與解析、
     //   子階段設定、選開集合、lmdb、日誌、調度層與其事件日誌、啟動期警告、功能表之必填檢核、集合開關、每輪 run、info 共同欄、主入口之合成)、
     //   折疊之套用與網路判斷之共用判準、符合度掃描之累計器、總覽之形狀與計數摘要 ──
-    given, checkKeys, normalizeWorkDir, resolveRuntime, runtimeCfgOf,
+    given, checkKeys, normalizeWorkDir, absPathOf, resolveRuntime, runtimeCfgOf,
     resolveDirsCfg, resolveClockCfg, resolvePromptsCfg, promptOverridesOf, promptCtxOf, overridablePrompt, promptDomainOf, promptsForDomain, promptDomainConflicts, mergeDomains, checkDataKeys, resolveDataCfg,
     checkStageConfig, checkOptionalCollections, resolveLmdbCfg,
     resolveLogFactory, resolveAfterRun, checkAiAdapter, createRoundLog, buildAiAdapter, startupWarningsOf, featureProblemsOf,
     createStoreOpener, pipelineNameOf, createRoundRunner, assemblyInfoOf, composeNamespaces,
     applyConceptFold, captureNetGuardOf,
     createStandardsTally, standardsScanOf, standardsCountsOf,
-    // ── ⑥ 待判登錄(鍵、登錄、結案、豁免、列出;四工作同一機制)、存量處置之帳協定與待判件、append-only JSONL 帳之讀寫(稽核帳、事件帳同一份)──
+    // ── ⑥ 待判登錄(鍵、登錄、結案、豁免、列出;各知識套件同一機制)、存量處置之帳協定與待判件、append-only JSONL 帳之讀寫(稽核帳、事件帳同一份)──
     holdKey, putHold, resolveHold, waiveHold, listHolds, holdDeadlineOf, retryRequestedOf, pipelineDueOf, noteConsumedOf, noteConceptsOf,
     stockLedgerFileOf, stockAtOf, stockLedgerRowsOf, stockLedgerWriter, appendRollbackRow, rollbackPlanOf, stockErrorOf, holdStockUnfixable, closeStockHold, rollbackStockHold, reopenStockHold, stockHoldProblems,
+    // 存量處置之帳列之鍵、未完之執行之標記檔、回退時已處置之列之分辨
+    rowKeyOf, openRunOf, rollbackRowsOf,
     readJsonlRows, appendJsonlRow,
     // ── ⑦ 日誌契約:核心件(總組裝共用件之每輪序列、AI 調度層之事件、本機網路判斷)所發之字樣(本套件之契約以之組成)──
     CORE_LOG_KNOWN, CORE_LOG_MUST_SEE,

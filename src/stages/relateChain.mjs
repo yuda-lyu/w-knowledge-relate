@@ -65,7 +65,9 @@ export function admitRelation(rel, o) {
     if (to === o.target.id) return { ok: false, fixes: [], reasons: ['指向自身'], rescued: false }
     const cand = o.candidates.get(to)
     const seen = new Map([[o.target.id, o.domain.seenTextOf(o.target, 'target')], [to, cand ? o.domain.seenTextOf(cand, 'candidate') : null]])
-    const g = gateEdgeProposal(makeEdge({ from: o.target.id, to, type: rel.type, reason: rel.reason, nowIso: o.nowIso }), gateCtxOf(o.domain, { hasNote: o.hasNote, materialOf: (id) => (seen.has(id) ? seen.get(id) : null), locale: o.locale }))
+    // 理由只收字串:物件等非字串視為沒有理由(同票之理由;否則成文字後會通過理由之字數判定)
+    const reason = typeof rel.reason === 'string' ? rel.reason : ''
+    const g = gateEdgeProposal(makeEdge({ from: o.target.id, to, type: rel.type, reason, nowIso: o.nowIso }), gateCtxOf(o.domain, { hasNote: o.hasNote, materialOf: (id) => (seen.has(id) ? seen.get(id) : null), locale: o.locale }))
     return { ...g, rescued: to !== raw }
 }
 

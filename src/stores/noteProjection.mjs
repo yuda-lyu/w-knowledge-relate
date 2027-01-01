@@ -30,9 +30,10 @@ import isarr from 'wsemi/src/isarr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import fsCreateFolder from 'wsemi/src/fsCreateFolder.mjs'
-import { mdText, sectionOf, dropSection, PROJECTION_SECTION_TITLES, mdFrontProblemOf, readNoteFile, replaceNoteFile, NOTE_FILE_CHANGED, strictReader, funOf } from '../core/summarizePackage.mjs'
+import getErrorMessage from 'wsemi/src/getErrorMessage.mjs'
+import { rewriteMdText, sectionOf, dropSection, PROJECTION_SECTION_TITLES, mdFrontProblemOf, readNoteFile, replaceNoteFile, NOTE_FILE_CHANGED, strictReader, funOf } from '../core/summarizePackage.mjs'
 import { idsArgOf } from '../core/relateOptions.mjs'
-import { sha1, cmp, oneline } from '../core/capturePackage.mjs'
+import { sha1, cmp, oneline, msOfTimeTZ, timeOrderOf, uniquePathOf, absPathOf } from '../core/capturePackage.mjs'
 import { edgeTimeOf, typeRankOf, buildAdjacency } from './edgeStore.mjs'
 import { LEDGER_FILES } from './relateLedgers.mjs'
 
@@ -44,6 +45,9 @@ import { LEDGER_FILES } from './relateLedgers.mjs'
 export const RELATE_SECTION_TITLES = PROJECTION_SECTION_TITLES
 const REL_TITLE = RELATE_SECTION_TITLES.relations
 const CONF_TITLE = RELATE_SECTION_TITLES.conflicts
+/** 邊時刻之先後(舊到新;比毫秒,無法解析者最前) */
+const byEdgeTime = timeOrderOf('at')
+const atOfEdge = (e) => ({ at: edgeTimeOf(e) })
 
 /**
  * 由該篇之邊算出投影內容(純函數)
@@ -55,8 +59,8 @@ const CONF_TITLE = RELATE_SECTION_TITLES.conflicts
  * @returns {Object} 回傳 { relLines, conflictLines, related, conflicts, relatedAt }
  * @example
  * const edges = [
- *     { id: 'e1', from: 'n1', to: 'n2', type: '前置概念', reason: '理由甲', createdAt: 'T1' },
- *     { id: 'e2', from: 'n3', to: 'n1', type: '衝突', reason: '理由乙', createdAt: 'T2' },
+ *     { id: 'e1', from: 'n1', to: 'n2', type: '前置概念', reason: '理由甲', createdAt: '2026-10-01T10:00:00+08:00' },
+ *     { id: 'e2', from: 'n3', to: 'n1', type: '衝突', reason: '理由乙', createdAt: '2026-10-02T10:00:00+08:00' },
  * ]
  * const r = renderRelationSections('n1', edges, (id) => `標題${id}`, { rank: (t) => (t === '衝突' ? 0 : 1), conflictType: '衝突' })
  * console.log(r.relLines.join('\n'))
@@ -65,7 +69,7 @@ const CONF_TITLE = RELATE_SECTION_TITLES.conflicts
  * console.log(r.conflictLines.join('\n'))
  * // => - 與 [[n3]] 標題n3：理由乙
  * console.log(r.related, r.conflicts, r.relatedAt)
- * // => [ 'n2', 'n3' ] [ 'n3' ] T2
+ * // => [ 'n2', 'n3' ] [ 'n3' ] 2026-10-02T10:00:00+08:00
  */
 export function renderRelationSections(noteId, edges, titleOf, o = {}) {
     if (!isobj(o)) o = {}
@@ -74,13 +78,14 @@ export function renderRelationSections(noteId, edges, titleOf, o = {}) {
     const rows = (isarr(edges) ? edges : [])
         .filter((e) => e && (e.from === noteId || e.to === noteId) && e.from !== e.to)
         .map((e) => ({ e, out: e.from === noteId, other: e.from === noteId ? e.to : e.from }))
-        .sort((a, b) => rank(a.e.type) - rank(b.e.type) || cmp(edgeTimeOf(b.e), edgeTimeOf(a.e)) || cmp(a.other, b.other))
+        .sort((a, b) => rank(a.e.type) - rank(b.e.type) || byEdgeTime(atOfEdge(b.e), atOfEdge(a.e)) || cmp(a.other, b.other))
     const relLines = rows.map((r) => `- [${r.e.type}] ${r.out ? '→' : '←'} [[${r.other}]] ${oneline(title(r.other), null)}：${oneline(r.e.reason, null)}`)
     const conflictRows = rows.filter((r) => r.e.type === o.conflictType)
     const conflictLines = conflictRows.map((r) => `- 與 [[${r.other}]] ${oneline(title(r.other), null)}：${oneline(r.e.reason, null)}`)
     const related = [...new Set(rows.map((r) => r.other))].sort(cmp)
     const conflicts = [...new Set(conflictRows.map((r) => r.other))].sort(cmp)
-    const relatedAt = rows.reduce((m, r) => (edgeTimeOf(r.e) > m ? edgeTimeOf(r.e) : m), '')
+    // related_at＝實際最新之邊時刻(原字串);只有可解析者參與,皆不可解析者不寫
+    const relatedAt = rows.map((r) => atOfEdge(r.e)).filter((x) => Number.isFinite(msOfTimeTZ(x.at))).sort(byEdgeTime).at(-1)?.at ?? ''
     return { relLines, conflictLines, related, conflicts, relatedAt }
 }
 
@@ -135,10 +140,10 @@ export function sectionsHashOf(body) {
  * @returns {Object} 回傳 { front, body, text, changed, related, conflicts, projHash(投影後兩章之雜湊), prevProjHash(投影前兩章之雜湊) }
  * @example
  * const md = { front: { title: 'n1' }, body: '# n1\n\n## 核心知識\n\n- 要點' }
- * const edges = [{ id: 'e1', from: 'n1', to: 'n2', type: '前置概念', reason: '理由甲', createdAt: 'T1' }]
+ * const edges = [{ id: 'e1', from: 'n1', to: 'n2', type: '前置概念', reason: '理由甲', createdAt: '2026-10-01T10:00:00+08:00' }]
  * const p = projectText(md, 'n1', edges, (id) => `標題${id}`)
  * console.log(p.changed, p.related, p.conflicts, p.front.related_at)
- * // => true [ 'n2' ] [] T1
+ * // => true [ 'n2' ] [] 2026-10-01T10:00:00+08:00
  * console.log(p.body.includes('## 關聯'), p.body.split('\n').at(-1))
  * // => true - [前置概念] → [[n2]] 標題n2：理由甲
  * console.log(projectText({ front: p.front, body: p.body }, 'n1', edges, (id) => `標題${id}`).changed)
@@ -160,8 +165,9 @@ export function projectText(md, noteId, edges, titleOf, cfg = {}) {
     }
     if (r.relatedAt) front.related_at = r.relatedAt
     else delete front.related_at
-    const text = mdText(front, body)
-    return { front, body, text, changed: text !== mdText(md?.front, md?.body), related: r.related, conflicts: r.conflicts, projHash: sectionsHashOf(body), prevProjHash: sectionsHashOf(md?.body) }
+    // 以原全文(md.raw,有給者)為底改寫:本套件不認得之屬性鍵與註解逐行保留;「是否有變」比同一函數之兩個產物
+    const text = rewriteMdText(md?.raw, front, body)
+    return { front, body, text, changed: text !== rewriteMdText(md?.raw, md?.front, md?.body), related: r.related, conflicts: r.conflicts, projHash: sectionsHashOf(body), prevProjHash: sectionsHashOf(md?.body) }
 }
 
 /** projectNote 之 cfg 之可用鍵 */
@@ -177,7 +183,7 @@ const PROJECT_NOTES_KEYS = Object.freeze(['ledger', 'notes', 'edges', 'onProgres
  * @returns {String} 回傳說明
  */
 function writeErrorOf(e) {
-    const text = oneline(e?.message ?? e, 160)
+    const text = oneline(getErrorMessage(e) || 'unknown error', 160)
     return isestr(e?.code) && !text.includes(e.code) ? `${e.code}：${text}` : text
 }
 
@@ -199,7 +205,7 @@ function writeErrorOf(e) {
  * const dir = mkdtempSync(join(tmpdir(), 'proj-'))
  * const file = join(dir, 'n1.md')
  * writeFileSync(file, '---\ntitle: "n1"\n---\n\n# n1\n\n## 核心知識\n\n- 要點\n', 'utf8')
- * const edges = [{ id: 'e1', from: 'n1', to: 'n2', type: '前置概念', reason: '理由甲', createdAt: 'T1' }]
+ * const edges = [{ id: 'e1', from: 'n1', to: 'n2', type: '前置概念', reason: '理由甲', createdAt: '2026-10-01T10:00:00+08:00' }]
  * const titleOf = (id) => `標題${id}`
  * const r1 = projectNote({ id: 'n1', file }, edges, titleOf)
  * const r2 = projectNote({ id: 'n1', file, projHash: r1.projHash }, edges, titleOf)
@@ -214,7 +220,7 @@ export function projectNote(note, edges, titleOf, cfg = {}) {
     if (!isobj(note) || !isestr(note.file)) return { ok: false, changed: false }
     const { raw, md } = readNoteFile(note.file)
     if (!md) return { ok: false, changed: false }
-    const p = projectText(md, note.id, edges, titleOf, cfg ?? {})
+    const p = projectText({ ...md, raw }, note.id, edges, titleOf, cfg ?? {})
     let manual = false
     let backup = ''
     if (p.changed) {
@@ -227,7 +233,8 @@ export function projectNote(note, edges, titleOf, cfg = {}) {
                 manual = true
                 if (!manualDir) return
                 fsCreateFolder(manualDir)
-                backup = path.join(manualDir, `${note.id}-${cfg.stamp || Date.now()}.md`)
+                // 不覆寫既有之另存(時戳為當日或同毫秒者加序號):寫入失敗時只刪本次所建者
+                backup = uniquePathOf(path.join(manualDir, `${note.id}-${cfg.stamp || Date.now()}`), '.md')
                 fs.copyFileSync(note.file, backup)
             })
         }
@@ -288,6 +295,7 @@ export function projectNote(note, edges, titleOf, cfg = {}) {
  */
 export async function projectNotes(deps, ids, o = {}) {
     const { stores, dirs, clock, domain } = deps
+    const stateDir = absPathOf(dirs?.state) // 手改備份於讀庫之後才寫:相對路徑於呼叫當下定案
     const det = { projected: 0, changed: 0, failed: 0, gone: 0, manual: 0, failedSample: [], manualFiles: [] }
     const rd = strictReader('projectNotes', o, 'o', PROJECT_NOTES_KEYS)
     const ledger = rd.strict('ledger', null, isobj, 'an object')
@@ -303,7 +311,7 @@ export async function projectNotes(deps, ids, o = {}) {
     const cfg = {
         rank: typeRankOf(domain),
         conflictType: domain.conflictType,
-        manualDir: path.join(dirs.state, LEDGER_FILES.manual),
+        manualDir: path.join(stateDir, LEDGER_FILES.manual),
         stamp: clock.stamp8(),
     }
     const done = []

@@ -14,7 +14,9 @@ import path from 'path'
 import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
-import { readJson } from '../core/capturePackage.mjs'
+import fsReadJson from 'wsemi/src/fsReadJson.mjs'
+import getErrorMessage from 'wsemi/src/getErrorMessage.mjs'
+import { readJson, entryExists, absPathOf } from '../core/capturePackage.mjs'
 
 /** 刪除紀錄之檔名(dirs.state 下):墓碑 { ids:{ 筆記 id: { at, reason } } }、封存目錄(見檔頭【封存】) */
 export const DELETION_FILES = { tombstones: 'relate-tombstones.json', archive: 'deleted-notes' }
@@ -22,8 +24,8 @@ export const DELETION_FILES = { tombstones: 'relate-tombstones.json', archive: '
 /** 半狀態之說明(檔頭【半狀態】;日誌與回報用) */
 export const DELETION_HALF_STATE_LABEL = Object.freeze({ 'tombstone-with-record': '墓碑在而記錄在', 'archive-without-tombstone': '封存未歸檔', 'md-left': '記錄已刪而 md 仍在' })
 
-/** 已歸檔之封存之檔名(還原、撤銷完成後改名;不是待處理之封存) */
-const SETTLED_RE = /\.(restored|undone)-\d+$/
+/** 已歸檔之封存之檔名(還原、撤銷完成後改名,同名者加序號;不是待處理之封存) */
+const SETTLED_RE = /\.(restored|undone)-\d+(-\d+)?$/
 
 /**
  * 某篇之封存檔路徑
@@ -41,7 +43,8 @@ export function archiveFilesOf(stateDir, slug) {
 }
 
 /**
- * 讀封存(缺檔回 null;壞檔、形狀不符、讀取失敗即拋——封存是還原與撤銷之唯一依據,見檔頭【封存】)
+ * 讀封存(缺檔回 null;壞檔、形狀不符、讀取失敗即拋——封存是還原與撤銷之唯一依據,見檔頭【封存】;檔首之 BOM 略過;訊息為固定詞彙,
+ *   不帶檔案內容與完整路徑)
  *
  * @param {String} file 輸入封存 JSON 之路徑
  * @returns {Object|null} 回傳 { deletedAt, reason, record, edges, reverse(舊封存無此鍵即 []) }
@@ -65,21 +68,11 @@ export function archiveFilesOf(stateDir, slug) {
  * fs.rmSync(dir, { recursive: true, force: true })
  */
 export function readArchive(file) {
-    let text
-    try {
-        text = fs.readFileSync(file, 'utf8')
-    }
-    catch (e) {
-        if (e.code === 'ENOENT') return null
-        throw new Error(`封存讀取失敗（${path.basename(file)}）：${e.message}`)
-    }
-    let arc
-    try {
-        arc = JSON.parse(text)
-    }
-    catch (e) {
-        throw new Error(`封存損壞（${path.basename(file)}）：${e.message}`)
-    }
+    const r = fsReadJson(file)
+    if (r.state === 'missing' || file === '') return null
+    if (r.state === 'corrupt') throw new Error(`封存損壞（${path.basename(file)}）：${getErrorMessage(r.error)}`)
+    if (r.error) throw new Error(`封存讀取失敗（${path.basename(file)}）：${getErrorMessage(r.error)}`)
+    const arc = r.success
     if (!isobj(arc) || !isobj(arc.record) || !isarr(arc.edges)) throw new Error(`封存形狀不符（${path.basename(file)}）：須為 { record:物件, edges:陣列, … }`)
     return { ...arc, edges: arc.edges.filter(isobj), reverse: isarr(arc.reverse) ? arc.reverse.filter((p) => isobj(p) && isestr(p.o) && isestr(p.n)) : [] }
 }
@@ -90,6 +83,7 @@ export function readArchive(file) {
  * @param {String} stateDir 輸入 dirs.state
  * @param {Function} hasRecord 輸入 (筆記 id) => Boolean(記錄是否在)
  * @returns {Array} 回傳 [{ id, state:'tombstone-with-record'|'archive-without-tombstone'|'md-left' }](依 id 排序)
+ * @throws {Error} 封存目錄、筆記 md 或封存之 md 副本之狀態讀不到(非不存在)時拋出
  * @example
  * const fs = process.getBuiltinModule('fs')
  * const dir = fs.mkdtempSync('ex-')
@@ -112,7 +106,7 @@ export function deletionHalfStatesOf(stateDir, hasRecord) {
     const raw = readJson(path.join(stateDir, DELETION_FILES.tombstones), null)
     const tomb = new Set(Object.keys(isobj(raw?.ids) ? raw.ids : {}))
     const dir = path.join(stateDir, DELETION_FILES.archive)
-    const pending = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -5)).filter((b) => !SETTLED_RE.test(b)) : []
+    const pending = entryExists(dir, '封存目錄') ? fs.readdirSync(dir).filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -5)).filter((b) => !SETTLED_RE.test(b)) : []
     const out = new Map()
     for (const id of tomb) if (hasRecord(id)) out.set(id, 'tombstone-with-record')
     for (const id of pending) {
@@ -130,7 +124,7 @@ export function deletionHalfStatesOf(stateDir, hasRecord) {
         catch { /* 壞封存由還原或撤銷時報錯;此處不列 */ }
         const file = arc?.record?.file
         const copy = path.join(dir, `${id}.md`)
-        if (isestr(file) && fs.existsSync(file) && fs.existsSync(copy) && fs.readFileSync(file).equals(fs.readFileSync(copy))) out.set(id, 'md-left')
+        if (entryExists(file, '筆記 md') && entryExists(copy, '封存之 md 副本') && fs.readFileSync(file).equals(fs.readFileSync(copy))) out.set(id, 'md-left')
     }
     return [...out].map(([id, state]) => ({ id, state })).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
 }
@@ -157,7 +151,7 @@ export function deletionHalfStatesOf(stateDir, hasRecord) {
 export function openDeletions(stateDir) {
     const raw = readJson(path.join(stateDir, DELETION_FILES.tombstones), null)
     const ids = isobj(raw?.ids) ? raw.ids : {}
-    const archive = path.join(stateDir, DELETION_FILES.archive)
+    const archive = absPathOf(path.join(stateDir, DELETION_FILES.archive)) // titleOf 於其後才讀
     const has = (id) => Object.prototype.hasOwnProperty.call(ids, id)
     return {
         has,

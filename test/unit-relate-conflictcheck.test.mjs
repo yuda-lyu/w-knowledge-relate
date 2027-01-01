@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { recLog, deepMerge, memStore, genClockTZ, withCheck, silentLog, removeRoots } from './tools/captureForTest.mjs'
 import { bagCtx, writeMd } from './tools/summarizeForTest.mjs'
-import { tmpRoot } from './tools/relateTestKit.mjs'
+import { tmpRoot, callThenLeave } from './tools/relateTestKit.mjs'
 import { resolveRelateSettings } from '../src/core/relateSettings.mjs'
 import { readConflictEvents } from '../src/stores/conflictEvents.mjs'
 import { PANEL_UNSURE } from '../src/core/summarizePackage.mjs'
@@ -16,7 +16,7 @@ import { checkKey, recordCheck } from '../src/core/stores/checks.mjs'
 import { createRelateDomain } from '../src/domain/relateDomain.mjs'
 import { stageRelate } from '../src/stages/relateStage.mjs'
 import { makeEdge, edgeId } from '../src/stores/edgeStore.mjs'
-import { openRelateLedgers } from '../src/stores/relateLedgers.mjs'
+import { openRelateLedgers, LEDGER_FILES } from '../src/stores/relateLedgers.mjs'
 import { retireEdge } from '../src/stores/edgeRetire.mjs'
 import { RS4, checkVerdictOf, stockQueueOf, stockProgressOf, rs4ClassOf, rs4DecisionOf } from '../src/stores/conflictCheckPolicy.mjs'
 import { baseVerdictOf, seatVotesOf, edgeCheckHashOf, relationTypesVersionOf } from '../src/stores/edgeCheckKit.mjs'
@@ -142,12 +142,12 @@ describe('unit-relate-conflictcheck', function() {
         assert.equal(checkVerdictOf(null, o), null)
     })
 
-    it('baseVerdictOf:理由去多餘空白後才計字數、比對現行理由;數字轉文字、null 與未給為空字串;250 字不截', () => {
+    it('baseVerdictOf:理由去多餘空白後才計字數、比對現行理由;非字串(數字、null、未給)為沒有理由;250 字不截', () => {
         const o = { relationTypes: DOMAIN.relationTypes, resolveType: DOMAIN.resolveType, current: { type: T0, reason: R_OTHER } }
         const L = '甲'.repeat(250)
         assert.deepEqual(baseVerdictOf({ verdict: 'change', type: T1, reason: ' 兩篇皆以\r\n波動度　調整\t部位  為前提\n' }, o), { verdict: 'change', type: T1, reason: '兩篇皆以 波動度 調整 部位 為前提' })
         assert.deepEqual(baseVerdictOf({ verdict: 'change', type: T0, reason: `\n${R_OTHER}\u{3000}` }, o), { verdict: 'keep', reason: R_OTHER }, '與現行理由只差頭尾空白＝沒有改')
-        assert.deepEqual(baseVerdictOf({ verdict: 'retire', reason: 12345678901 }, o), { verdict: 'retire', reason: '12345678901' })
+        assert.equal(baseVerdictOf({ verdict: 'retire', reason: 12345678901 }, o), null, '非字串＝沒有理由')
         assert.equal(baseVerdictOf({ verdict: 'retire', reason: '太\n\n\n\n\n\n\n\n短' }, o), null, '空白不計入字數')
         for (const reason of [null, undefined]) assert.deepEqual(baseVerdictOf({ verdict: 'keep', reason }, o), { verdict: 'keep', reason: '' })
         for (const v of ['keep', 'retire']) assert.deepEqual(baseVerdictOf({ verdict: v, reason: L }, o), { verdict: v, reason: L })
@@ -227,7 +227,7 @@ describe('unit-relate-conflictcheck', function() {
         const chk = await e.checks.get(checkKey(RS4.objectEdge, edge.id))
         assert.deepEqual([chk?.results?.RS4?.status, chk?.results?.RS4?.seats], ['pass', 'stub:fwd|stub:a'])
         assert.deepEqual(e.ccLog().map((r) => [r.entry, r.outcome]), [['proposal', 'written']])
-        // 提案於暫緩當下即持久為 RS4 提案待判(終審 D3 A3:先記後寫),核對成立即結案
+        // 提案於暫緩當下即持久為 RS4 提案待判(先記後寫),核對成立即結案
         assert.deepEqual((await e.holds.select()).map((h) => [h.object, h.status, h.how, h.ctx.proposer, h.ctx.segment]), [[RS4.objectProposal, 'resolved', '核對成立，衝突邊落地', 'stub:fwd', 'forward']])
     })
 
@@ -340,6 +340,21 @@ describe('unit-relate-conflictcheck', function() {
         assert.equal(chk.results.RS4.status, 'violation')
     })
 
+    it('相對之 dirs.state:呼叫後切換工作目錄,衝突核對段之事件帳、核對帳與撤出稽核仍落呼叫當下之目錄', async () => {
+        const edge = makeEdge({ from: 'a', to: 'b', type: C, reason: R_CONFLICT, nowIso: OLD })
+        const hold = { id: holdKey(RS4.objectEdge, edge.id, RS4.std), object: RS4.objectEdge, oid: edge.id, std: RS4.std, status: 'open', owner: 'pipeline', reason: 'r', next: 'n', since: OLD, at: OLD, tries: 0, ctx: {} }
+        const e = env({ notes: done(['a', 'b']), edges: [edge], holds: [hold], check: () => ({ verdict: 'retire', reason: '兩篇題材撞名而無共同機制可言' }) })
+        const state = e.ctx.deps.dirs.state
+        const from = state.slice(0, state.lastIndexOf('/'))
+        const away = `${from}/away`
+        fs.mkdirSync(away, { recursive: true })
+        e.ctx.deps.dirs.state = 'state'
+        await callThenLeave(from, away, () => e.run())
+        assert.deepEqual(fs.readdirSync(away), [], '呼叫後切入之目錄不得有任何產物')
+        assert.deepEqual([e.retiredLog().map((r) => r.reason), e.events().map((x) => x.kind)], [['rs4-retire'], ['retire']])
+        assert.ok(e.ccLog().length > 0, '核對帳在原處')
+    })
+
     it('既有衝突邊:兩席皆判無關聯 → retireEdge(rs4-retire;事件帳 retire、稽核)→ restore-edge 可還原', async () => {
         const edge = makeEdge({ from: 'a', to: 'b', type: C, reason: R_CONFLICT, nowIso: OLD })
         const hold = { id: holdKey(RS4.objectEdge, edge.id, RS4.std), object: RS4.objectEdge, oid: edge.id, std: RS4.std, status: 'open', owner: 'pipeline', reason: 'r', next: 'n', since: OLD, at: OLD, tries: 0, ctx: {} }
@@ -406,7 +421,7 @@ describe('unit-relate-conflictcheck', function() {
         assert.deepEqual(g.ccLog(), [], '未判之項不寫核對帳')
     })
 
-    it('第三席中止(多提案頁;中止不計、失敗計之對照):送第三席之項本輪不判——新提案入待判(本輪未及核對、tries 0)、既有邊之待判一字不動(tries 不增、不因中止而轉使用者)、不寫核對帳;同頁其餘項照判、其後之頁仍以前兩席判而不再叫第三席(終審 D5 R62;原則②中止不計)、記 rs4Aborted 與 INFO 一句。第三席失敗(非中止)→ 該些項照缺票重試:新提案待判(缺票)、既有邊待判 tries＋1(逾 maxTries 轉使用者)、其後之頁照核', async () => {
+    it('第三席中止(多提案頁;中止不計、失敗計之對照):送第三席之項本輪不判——新提案入待判(本輪未及核對、tries 0)、既有邊之待判一字不動(tries 不增、不因中止而轉使用者)、不寫核對帳;同頁其餘項照判、其後之頁仍以前兩席判而不再叫第三席(原則②中止不計)、記 rs4Aborted 與 INFO 一句。第三席失敗(非中止)→ 該些項照缺票重試:新提案待判(缺票)、既有邊待判 tries＋1(逾 maxTries 轉使用者)、其後之頁照核', async () => {
         const ab = makeEdge({ from: 'a', to: 'b', type: C, reason: R_CONFLICT, nowIso: OLD })
         const cd = makeEdge({ from: 'c', to: 'd', type: C, reason: R_FIX, nowIso: OLD })
         // 待判依 since 入列:a—b 先(與三則提案同在第一頁)、c—d 後(第二頁)
@@ -521,6 +536,17 @@ describe('unit-relate-conflictcheck', function() {
         await deleteNote(f.opsDeps, 'x', { reason: '測試刪除', project: false })
         const rn = await restoreNote({ ...f.opsDeps, settings: resolveRelateSettings({ relate: { standards: { conflictCheck: { enabled: false } } } }) }, 'x', { project: false })
         assert.deepEqual([rn.edgesRestored, rn.rs4Queued, (await f.holds.select()).length], [1, 0, 0])
+    })
+
+    it('關聯段開工時之告警不靜默:壞帳之告警寫入本段日誌;待判登錄之時刻無法解析者記一行(標準與筆數)', async () => {
+        const bad = { id: 'x', object: RS4.objectProposal, oid: 'x', std: RS4.std, status: 'open', since: 'T1', at: 'T1', owner: 'user', reason: '測試', next: '測試' }
+        const e = env({ notes: [...fresh(['n']), ...done(['m'])], holds: [bad] })
+        fs.mkdirSync(e.ctx.deps.dirs.state, { recursive: true })
+        fs.writeFileSync(`${e.ctx.deps.dirs.state}/${LEDGER_FILES.tombstones}`, '{壞', 'utf8')
+        await e.run()
+        const lines = e.log.lines.join('\n')
+        assert.match(lines, /關聯帳檔損壞：relate-tombstones\.json/)
+        assert.equal(e.log.lines.filter((l) => l === `INFO 關聯待判（${RS4.std}）：1 筆登錄之時刻無法解析（不比先後）`).length, 1, lines)
     })
 
     it('保留時間(deps.reserveMs／stageRelate 之 opt.reserveMs):扣保留後剩餘不足三席之首家逾時 → 本輪延後(rs4TimeDeferred;新提案入待判、不落地、不呼叫);opt.reserveMs 優先', async () => {
@@ -677,7 +703,7 @@ describe('unit-relate-conflictcheck', function() {
         assert.match(n.relatedPicks, /\bk\b/, '交核對之提案仍記為本版本選中之鄰居(重評否決用)')
     })
 
-    // ─── 還原之邊與 RS4(2026-10-05 審查 A-A3;relate/ops/noteOps 檔頭【還原之邊與 AI 標準】) ───
+    // ─── 還原之邊與 RS4(relate/ops/noteOps 檔頭【還原之邊與 AI 標準】) ───
 
     it('隔離之衝突邊:待判之下一步寫 restoreEdge(邊 id、opt.apply)或 waiveHold;使用者以 restoreEdge 還原＝裁示為真衝突 → 待判結案、檢核記合格(seats user)、存量不再重排、不再派兩席(不再隔離而迴圈)', async () => {
         const edge = makeEdge({ from: 'a', to: 'b', type: C, reason: R_CONFLICT, nowIso: OLD })
@@ -745,7 +771,7 @@ describe('unit-relate-conflictcheck', function() {
         assert.match((await f.holds.get(holdKey(RS4.objectEdge, edgeId('x', 'z'), RS4.std))).reason, /^還原筆記 x 帶回之衝突邊尚未經衝突核對/)
     })
 
-    it('存量進度 rs4Done／rs4Total(與 RS6 同口徑;審查 A-B14、B-M6):各返回點皆計;核一條即進度前進;檢核雜湊含型別定義版本;stockProgressOf 純函數', async () => {
+    it('存量進度 rs4Done／rs4Total(與 RS6 同口徑):各返回點皆計;核一條即進度前進;檢核雜湊含型別定義版本;stockProgressOf 純函數', async () => {
         const e1 = makeEdge({ from: 'a', to: 'b', type: C, reason: R_CONFLICT, nowIso: OLD })
         const e2 = makeEdge({ from: 'c', to: 'd', type: C, reason: R_CONFLICT, nowIso: '2026-01-09T00:00:00+08:00' })
         const e = env({ notes: done(['a', 'b', 'c', 'd']), edges: [e1, e2, makeEdge({ from: 'a', to: 'd', type: T0, reason: R_OTHER, nowIso: OLD })], relate: { standards: { conflictCheck: { perRun: 1 } } } })
@@ -843,9 +869,9 @@ describe('unit-relate-conflictcheck', function() {
         assert.equal(h.next, '逾 2 次未得判定，改由使用者：要求重試（requestRetry：換席重判）或豁免（waiveHold：提案不落地）')
     })
 
-    // ─── P3b(2026-10-29 終審 D3):兄弟段與待判生命週期 ───
+    // ─── 兄弟段與待判生命週期 ───
 
-    it('待判生命週期(終審 D3 R57／A2／R58／R66;原則①同一處境同一處置、⑤使用者之裁示不被自動流程推翻):存量不重排有未結待判(任何負責者)或豁免仍涵蓋現值之邊,豁免後邊再變者重排;過時待判不分負責者結案(已非衝突、已撤出、端點不在),隔離之使用者待判除外;使用者要求重試而又未得判定 → 負責者與下一步不改、只記原因與 tries', async () => {
+    it('待判生命週期(原則①同一處境同一處置、⑤使用者之裁示不被自動流程推翻):存量不重排有未結待判(任何負責者)或豁免仍涵蓋現值之邊,豁免後邊再變者重排;過時待判不分負責者結案(已非衝突、已撤出、端點不在),隔離之使用者待判除外;使用者要求重試而又未得判定 → 負責者與下一步不改、只記原因與 tries', async () => {
         const T6 = '2026-01-06T00:00:00+08:00'
         const ab = makeEdge({ from: 'a', to: 'b', type: C, reason: R_CONFLICT, nowIso: OLD })
         const cd = makeEdge({ from: 'c', to: 'd', type: C, reason: R_CONFLICT, nowIso: OLD })
@@ -881,7 +907,7 @@ describe('unit-relate-conflictcheck', function() {
         assert.deepEqual([hk.status, hk.owner, hk.next, hk.tries, hk.reason], ['open', 'user', 'N', 3, '判定小組未成立（缺票（呼叫失敗或回覆不合格））'], '要求重試而未得判定:負責者與下一步不改、只記原因與 tries')
     })
 
-    it('陳舊(終審 D3 R59;原則③未判不記已審):核對期間邊已被改寫 → 本輪不判:不記 tries、待判一字不動、不寫核對帳、不記檢核、邊不動(下輪再核)', async () => {
+    it('陳舊(原則③未判不記已審):核對期間邊已被改寫 → 本輪不判:不記 tries、待判一字不動、不寫核對帳、不記檢核、邊不動(下輪再核)', async () => {
         const edge = makeEdge({ from: 'a', to: 'b', type: C, reason: R_CONFLICT, nowIso: OLD })
         const hold = { id: holdKey(RS4.objectEdge, edge.id, RS4.std), object: RS4.objectEdge, oid: edge.id, std: RS4.std, status: 'open', owner: 'pipeline', reason: 'r', next: 'n', since: OLD, at: OLD, tries: 1, ctx: {} }
         const e = env({ notes: done(['a', 'b']), edges: [edge], holds: [hold], check: () => ({ verdict: 'retire', reason: '兩篇題材撞名而無共同機制可言' }) })
@@ -895,7 +921,7 @@ describe('unit-relate-conflictcheck', function() {
         assert.deepEqual([e.ccLog(), e.retiredLog(), await e.checks.get(checkKey(RS4.objectEdge, edge.id)), (await e.relations.get(edge.id)).reason], [[], [], null, R_FIX])
     })
 
-    it('待判重建之提案判 keep 亦過納入閘(終審 D3 R72;原則④未能判定不得算合格):理由含兩端皆無之數字 → std-reject、待判重試(tries＋1);截短原字數 reasonCut 存於 ctx、重建時帶回、落地之邊保留、提案時刻不變', async () => {
+    it('待判重建之提案判 keep 亦過納入閘(原則④未能判定不得算合格):理由含兩端皆無之數字 → std-reject、待判重試(tries＋1);截短原字數 reasonCut 存於 ctx、重建時帶回、落地之邊保留、提案時刻不變', async () => {
         const bad = { id: holdKey(RS4.objectProposal, edgeId('n', 'm'), RS4.std), object: RS4.objectProposal, oid: edgeId('n', 'm'), std: RS4.std, status: 'open', owner: 'pipeline', reason: 'r', next: 'n', since: OLD, at: OLD, tries: 0, ctx: { from: 'n', to: 'm', reason: '甲說年化 37.5%；乙說同期 -12.25%', proposer: 'stub:fwd', segment: 'forward', proposedAt: OLD } }
         const e = env({ notes: done(['n', 'm']), holds: [bad] })
         const r = await e.run()
@@ -910,7 +936,7 @@ describe('unit-relate-conflictcheck', function() {
         assert.deepEqual([w?.type, w?.reasonCut, w?.createdAt], [C, 260, OLD], '帶回截短原字數、提案時刻不變')
     })
 
-    it('同邊多提案依提案全序取最優(終審 D3 sol A4;與完成順序無關):前輪持久之提案(較早)與本輪正向之提案同對 → 取提案時刻早者核對,同一登錄結案(不重登、不累加 tries)', async () => {
+    it('同邊多提案依提案全序取最優(與完成順序無關):前輪持久之提案(較早)與本輪正向之提案同對 → 取提案時刻早者核對,同一登錄結案(不重登、不累加 tries)', async () => {
         const old = { id: holdKey(RS4.objectProposal, edgeId('n', 'm'), RS4.std), object: RS4.objectProposal, oid: edgeId('n', 'm'), std: RS4.std, status: 'open', owner: 'pipeline', reason: 'r', next: 'n', since: OLD, at: OLD, tries: 0, ctx: { from: 'n', to: 'm', reason: R_FIX, proposer: 'stub:old', segment: 'reverse', proposedAt: OLD } }
         const e = env({ notes: [...fresh(['n']), ...done(['m'])], holds: [old], forward: { 標題n: [{ to: 'm', type: C, reason: R_CONFLICT }] } })
         const r = await e.run()
@@ -921,7 +947,7 @@ describe('unit-relate-conflictcheck', function() {
         assert.deepEqual(e.ccLog().map((x) => [x.entry, x.outcome, x.segment]), [['proposal', 'written', 'reverse']])
     })
 
-    it('使用者豁免之提案(提案不落地)而理由未變者不重提(終審 D3 A3;原則⑤值變了才重提):計 rs4Waived、不呼叫核對、INFO 一句;理由已變 → 重提(登錄重開,前段裁示留於 history)', async () => {
+    it('使用者豁免之提案(提案不落地)而理由未變者不重提(原則⑤值變了才重提):計 rs4Waived、不呼叫核對、INFO 一句;理由已變 → 重提(登錄重開,前段裁示留於 history)', async () => {
         const wv = { id: holdKey(RS4.objectProposal, edgeId('n', 'm'), RS4.std), object: RS4.objectProposal, oid: edgeId('n', 'm'), std: RS4.std, status: 'waived', owner: 'user', reason: 'r', next: 'n', since: OLD, at: OLD, tries: 0, waivedAt: OLD, waivedBy: '使用者', ruling: '提案不落地', ctx: { from: 'n', to: 'm', reason: R_CONFLICT, proposer: 'stub:fwd', segment: 'forward', proposedAt: OLD } }
         const e = env({ notes: [...fresh(['n']), ...done(['m'])], holds: [wv], forward: { 標題n: [{ to: 'm', type: C, reason: R_CONFLICT }] } })
         const r = await e.run()
@@ -933,7 +959,7 @@ describe('unit-relate-conflictcheck', function() {
         assert.deepEqual([rf.detail.rs4Waived, rf.detail.rs4Deferred, (await f.relations.get(edgeId('n', 'm')))?.reason, h.status, h.history.map((x) => [x.status, x.ruling])], [0, 1, R_FIX, 'resolved', [['waived', '提案不落地']]])
     })
 
-    it('隔離先登錄使用者待判、記檢核(未能判定),後撤邊(終審 D3 opusB A4／sol A9;原則⑥先記後寫)', async () => {
+    it('隔離先登錄使用者待判、記檢核(未能判定),後撤邊(原則⑥先記後寫)', async () => {
         const edge = makeEdge({ from: 'a', to: 'b', type: C, reason: R_CONFLICT, nowIso: OLD })
         const hold = { id: holdKey(RS4.objectEdge, edge.id, RS4.std), object: RS4.objectEdge, oid: edge.id, std: RS4.std, status: 'open', owner: 'pipeline', reason: 'r', next: 'n', since: OLD, at: OLD, tries: 0, ctx: {} }
         const e = env({ notes: done(['a', 'b']), edges: [edge], holds: [hold], check: byPair({ first: () => ({ verdict: 'keep' }), second: () => ({ verdict: 'retire', reason: '兩篇題材撞名而無共同機制可言' }), third: () => PANEL_UNSURE }) })
@@ -955,13 +981,13 @@ describe('unit-relate-conflictcheck', function() {
         assert.deepEqual(ops.filter((x, i) => ops.indexOf(x) === i), ['hold', 'check', 'del'], `先登錄、記檢核,後撤邊:${ops.join('→')}`)
     })
 
-    it('中止與未判完之彙總含衝突核對(終審 R73):額度中止 → rs4Aborted、rs4Stopped 與關聯段之 aborted、stopped 皆真', async () => {
+    it('中止與未判完之彙總含衝突核對:額度中止 → rs4Aborted、rs4Stopped 與關聯段之 aborted、stopped 皆真', async () => {
         const e = env({ notes: [...fresh(['n']), ...done(['m'])], forward: { 標題n: [{ to: 'm', type: C, reason: R_CONFLICT }] }, fail: () => 'skip' })
         const rep = await e.run()
         assert.deepEqual([rep.detail.rs4Aborted, rep.detail.rs4Stopped, rep.detail.aborted, rep.detail.stopped], [true, true, true, true])
     })
 
-    it('入項前預檢(終審 D8;與既有邊覆核同一件 standards/edgeQueue 之 stockSourceResolvedOf):存量排入之 RS4 待判(ctx.stockStd)而來源標準現值已合格 → 結案(rs4SourceResolved)、不送兩席、不記檢核;仍違反 → 照送兩席改寫', async () => {
+    it('入項前預檢(與既有邊覆核同一件 standards/edgeQueue 之 stockSourceResolvedOf):存量排入之 RS4 待判(ctx.stockStd)而來源標準現值已合格 → 結案(rs4SourceResolved)、不送兩席、不記檢核;仍違反 → 照送兩席改寫', async () => {
         const fixed = makeEdge({ from: 'a', to: 'b', type: C, reason: R_CONFLICT, nowIso: OLD })
         const still = makeEdge({ from: 'c', to: 'd', type: C, reason: 'placeholder', nowIso: OLD })
         const hold = (x) => ({ id: holdKey(RS4.objectEdge, x.id, RS4.std), object: RS4.objectEdge, oid: x.id, std: RS4.std, status: 'open', owner: 'pipeline', reason: '存量 RS2（衝突型）：佔位理由', next: 'n', since: OLD, at: OLD, tries: 0, ctx: { from: x.from, to: x.to, stockStd: 'RS2' } })
@@ -975,7 +1001,7 @@ describe('unit-relate-conflictcheck', function() {
         assert.deepEqual([p.includes('標題：標題a'), p.includes('標題：標題c')], [false, true], '已合格者不送審')
     })
 
-    it('AI 改寫之逆(終審 D16;ops/noteOps 之 revertEdgeRevision):核對降級後撤回 → 回復衝突型(過閘)、核對帳 reverted、視為 RS4 裁示(檢核 user 合格、下輪不再核對);不另寫衝突事件;改寫前之值不合標準(存量 RS2 之改寫)→ 不可逆', async () => {
+    it('AI 改寫之逆(ops/noteOps 之 revertEdgeRevision):核對降級後撤回 → 回復衝突型(過閘)、核對帳 reverted、視為 RS4 裁示(檢核 user 合格、下輪不再核對);不另寫衝突事件;改寫前之值不合標準(存量 RS2 之改寫)→ 不可逆', async () => {
         const edge = makeEdge({ from: 'a', to: 'b', type: C, reason: R_CONFLICT, nowIso: OLD })
         const ph = makeEdge({ from: 'c', to: 'd', type: C, reason: 'placeholder', nowIso: OLD })
         const hold = (x, ctx = {}) => ({ id: holdKey(RS4.objectEdge, x.id, RS4.std), object: RS4.objectEdge, oid: x.id, std: RS4.std, status: 'open', owner: 'pipeline', reason: 'r', next: 'n', since: OLD, at: OLD, tries: 0, ctx })

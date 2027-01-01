@@ -50,8 +50,8 @@ async function runWith(domain, tag, answer, pageSize = 1) {
         writeMd(file, { title: `標題${id}`, slug: id }, `# 標題${id}\n\n## 一句話重點\n\n${id} 之重點\n\n## 核心知識\n\n- ${id} 之要點`)
         // n5 不在 n1 之正向候選(前 3 名為 n2～n4),而 n1 在 n5 之前 3 名 → 反向
         const concepts = { n1: ['p', 'q', 'r', 's'], n5: ['p', 'q'], n6: ['p'] }[id] || ['p', 'r', 's']
-        const extra = { n1: { relatedAt: '', createdAt: '2026-09-01' }, n6: { knowledgeChangedAt: V, relatedKnowledgeAt: V } }[id]
-        return { id, title: `標題${id}`, category: 'c', summary: `${id} 之重點`, concepts, createdAt: '2026-01-01', relatedAt: '2026-03-01T00:00:00+08:00', file, ...extra }
+        const extra = { n1: { relatedAt: '', createdAt: '2026-09-01T00:00:00+08:00' }, n6: { knowledgeChangedAt: V, relatedKnowledgeAt: V } }[id]
+        return { id, title: `標題${id}`, category: 'c', summary: `${id} 之重點`, concepts, createdAt: '2026-01-01T00:00:00+08:00', relatedAt: '2026-03-01T00:00:00+08:00', file, ...extra }
     }))
     const E = (from, to, type) => makeEdge({ from, to, type, reason: type === C ? '甲說高波動期失效；乙說高波動期更強' : REASON, nowIso: OLD })
     const relations = memStore([E('n6', 'n2', T0), E('n3', 'n6', T1), E('n4', 'n5', C), E('n2', 'n3', T0), E('n3', 'n4', T1)])

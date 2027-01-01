@@ -602,7 +602,7 @@ describe('unit-relate-bench', function() {
             assert.equal(v([{ to: '抄錯之前綴-8e04d7f3', verdict: 'keep', reason: '' }]).cls, 'keep', 'slug 尾碼救回')
             assert.match(v([{ to: nb, verdict: 'maybe', reason: '某說明' }]).problem, /^裁決不合格（同正式之單評驗證）：/)
             assert.equal(v([{ to: nb, verdict: 'change', type: '不存在', reason: '新內容已改變兩篇之關係之說明' }]).cls, null)
-            assert.equal(v([{ to: nb, verdict: 'change', type: '前置概念', reason: k1.input.edge.reason }]).cls, 'keep', '型別與理由皆同現行＝沒有改,視同 keep(三標準同一規則;終審 D3 R63)')
+            assert.equal(v([{ to: nb, verdict: 'change', type: '前置概念', reason: k1.input.edge.reason }]).cls, 'keep', '型別與理由皆同現行＝沒有改,視同 keep(三標準同一規則)')
             assert.equal(v([{ to: nb, verdict: 'retire', reason: '太短' }]).cls, null)
             assert.equal(v([{ to: nb, verdict: 'keep', reason: '' }, { to: nb, verdict: 'retire', reason: '新內容已換成無關之主題之說明' }]).problem, '同一對象之裁決互相矛盾（同正式規則作廢）')
             const u = v([{ to: nb, verdict: 'unsure', reason: '細節未載' }])

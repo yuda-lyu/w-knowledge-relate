@@ -217,9 +217,9 @@ describe('unit-flow-provenance', function() {
         it('反向:stage reverse、seat＝實際使用之設定路徑(未設 relate.reverse.ai 即 relate.ai)、provider＝反向批之成交者;設了 relate.reverse.ai → seat relate.reverse.ai', async () => {
             const notes = [
                 { id: 'n', title: '新', concepts: ['p', 's', 't'], createdAt: '2026-02-01T00:00:00+08:00', relatedAt: '' },
-                { id: 'g1', concepts: ['s', 't', 'u'], createdAt: '2026-01-01', relatedAt: '2026-01-02' },
-                { id: 'g2', concepts: ['s', 't', 'v'], createdAt: '2026-01-01', relatedAt: '2026-01-02' },
-                { id: 'o1', title: '舊一', concepts: ['p', 'q'], createdAt: '2026-01-01', relatedAt: '2026-01-02' },
+                { id: 'g1', concepts: ['s', 't', 'u'], createdAt: '2026-01-01T00:00:00+08:00', relatedAt: '2026-01-02T00:00:00+08:00' },
+                { id: 'g2', concepts: ['s', 't', 'v'], createdAt: '2026-01-01T00:00:00+08:00', relatedAt: '2026-01-02T00:00:00+08:00' },
+                { id: 'o1', title: '舊一', concepts: ['p', 'q'], createdAt: '2026-01-01T00:00:00+08:00', relatedAt: '2026-01-02T00:00:00+08:00' },
             ]
             const forward = { 舊一: (seg) => (seg === 'reverse' ? [{ to: 'n', type: T1, reason: '舊一之風險模型延伸到新筆記之訊號' }] : []) }
             const e = env({ notes, forward, relate: { candidatesPerNote: 2, reverse: { perRun: 4 } } })
@@ -653,7 +653,7 @@ describe('unit-flow-provenance', function() {
             }
         })
 
-        it('真 LMDB 之 patch 合併不刪鍵:produced 之鍵集縮減(promptFp 消失)與歷史滿 50 筆後輪替(陣列依索引合併)→ writeEdge 回讀不符而走 replace,終值正確、邊不遺失;歷史上限 50、捨去數累計', async () => {
+        it('真 LMDB:produced 之鍵集縮減(promptFp 消失)與歷史滿 50 筆後輪替 → writeEdge 整筆取代,終值正確、邊不遺失;歷史上限 50、捨去數累計', async () => {
             const dirs = flow.info().dirs
             const ledgers = openRelateLedgers(dirs.state)
             const target = edges.find((e) => e.type === T0)

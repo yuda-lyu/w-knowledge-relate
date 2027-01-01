@@ -7,13 +7,17 @@
 //   其後者往後移,不致跳過),一頁 K 篇逐頁往後比對(頁 0＝正向評估時之前 K 名,輪巡自頁 1 起);頁內之既有鄰居(任何型別)不重送,
 //   全為鄰居之頁直接跳過;取盡 → 用盡(done)。游標記於筆記記錄 relateRotation { page:下一次之頁, at:上次輪巡時刻, total, done }。
 //   刪除筆記或概念重標使排名前移時,少數對可能跳過(已知限制)。
-// 【公平】佇列依上次輪巡時刻舊到新(從未輪巡者最先)、建立時刻舊到新;失敗者只更新時刻(排隊尾)、不前進頁。
+// 【公平】佇列依上次輪巡時刻舊到新(從未輪巡者最先)、建立時刻舊到新(兩者比毫秒;時刻無法解析者視同未給);失敗者只更新時刻(排隊尾)、不前進頁。
 
 import isarr from 'wsemi/src/isarr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
-import { strOf, cmp } from '../core/capturePackage.mjs'
+import { strOf, cmp, timeOrderOf } from '../core/capturePackage.mjs'
 import { strictReader, countOf } from '../core/summarizePackage.mjs'
 import { isRelated } from './relatedNotes.mjs'
+
+/** 建立時刻之先後、上次輪巡時刻之先後(舊到新;比毫秒,未給或無法解析者最前) */
+const createdOrder = timeOrderOf('createdAt')
+const rotationOrder = timeOrderOf('at')
 
 /** 游標之重置值(內容變更之重判 → 輪巡自頁 1 重來;從未輪巡者無游標、失敗者以此為底只更新時刻) */
 export const ROTATION_RESET = Object.freeze({ page: 1, at: '', total: 0, done: false })
@@ -61,7 +65,7 @@ export function rotationBumpOf(cur, at) {
  * @returns {Object} 回傳 { candidates:Array(筆記記錄), page(實際取之頁), next(下一次之頁), total(共享鍵之他篇數), done:Boolean(已用盡、本次無候選) }
  * @throws {Error} o 給了而非物件、含不認得之鍵、或 o.K 給了而非正整數時拋出
  * @example
- * const notes = ['n1', 'n2', 'n3', 'n4', 'n5'].map((id, i) => ({ id, createdAt: `T${i}` }))
+ * const notes = ['n1', 'n2', 'n3', 'n4', 'n5'].map((id, i) => ({ id, createdAt: `2026-10-0${i + 1}T00:00:00+08:00` }))
  * const byId = new Map(notes.map((x) => [x.id, x]))
  * const scores = new Map([['n2', 30], ['n3', 20], ['n4', 20], ['n5', 10]])
  * const pg = rotationPageOf(notes[0], { scoresFor: () => scores, byId, K: 2 })
@@ -77,7 +81,7 @@ export function rotationPageOf(note, o = {}) {
     const isNeighbor = typeof o.isNeighbor === 'function' ? o.isNeighbor : () => false
     const ranked = [...(typeof o.scoresFor === 'function' ? o.scoresFor(note.id) : new Map()).entries()]
         .filter(([id]) => id !== note.id && byId.has(id))
-        .sort((a, b) => b[1] - a[1] || cmp(strOf(byId.get(a[0]).createdAt), strOf(byId.get(b[0]).createdAt)) || cmp(a[0], b[0]))
+        .sort((a, b) => b[1] - a[1] || createdOrder(byId.get(a[0]), byId.get(b[0])) || cmp(a[0], b[0]))
         .map(([id]) => byId.get(id))
     const total = ranked.length
     let page = Number.isInteger(o.page) && o.page >= 1 ? o.page : 1
@@ -96,13 +100,14 @@ export function rotationPageOf(note, o = {}) {
  * @param {Object} [o={}] 輸入 { inPool:(note)=>Boolean(正向池;不輪巡) }
  * @returns {Array} 回傳排序後之筆記記錄
  * @example
+ * const day = (d) => `2026-10-0${d}T00:00:00+08:00`
  * const notes = [
- *     { id: 'a', relatedAt: 'T', createdAt: 'T2', relateRotation: { at: 'R2', done: false } },
- *     { id: 'b', relatedAt: 'T', createdAt: 'T1' },
- *     { id: 'c', relatedAt: 'T', createdAt: 'T3', relateRotation: { at: 'R1', done: false } },
- *     { id: 'd', relatedAt: 'T', createdAt: 'T4', relateRotation: { at: 'R0', done: true } },
- *     { id: 'e', relatedAt: '', createdAt: 'T0' },
- *     { id: 'f', relatedAt: 'T', createdAt: 'T5' },
+ *     { id: 'a', relatedAt: day(9), createdAt: day(3), relateRotation: { at: day(8), done: false } },
+ *     { id: 'b', relatedAt: day(9), createdAt: day(2) },
+ *     { id: 'c', relatedAt: day(9), createdAt: day(4), relateRotation: { at: day(7), done: false } },
+ *     { id: 'd', relatedAt: day(9), createdAt: day(5), relateRotation: { at: day(6), done: true } },
+ *     { id: 'e', relatedAt: '', createdAt: day(1) },
+ *     { id: 'f', relatedAt: day(9), createdAt: day(6) },
  * ]
  * console.log(rotationQueueOf(notes, { inPool: (x) => x.id === 'f' }).map((x) => x.id))
  * // => [ 'b', 'c', 'a' ]
@@ -111,7 +116,7 @@ export function rotationQueueOf(notes, o = {}) {
     const inPool = typeof o.inPool === 'function' ? o.inPool : () => false
     return (isarr(notes) ? notes : [])
         .filter((n) => isRelated(n) && !inPool(n) && n.relateRotation?.done !== true)
-        .sort((a, b) => cmp(strOf(a.relateRotation?.at), strOf(b.relateRotation?.at)) || cmp(strOf(a.createdAt), strOf(b.createdAt)) || cmp(strOf(a.id), strOf(b.id)))
+        .sort((a, b) => rotationOrder({ at: a.relateRotation?.at }, { at: b.relateRotation?.at }) || createdOrder(a, b) || cmp(strOf(a.id), strOf(b.id)))
 }
 
 /**

@@ -1,7 +1,7 @@
 // relateLedgers.mjs — 關聯段之持久帳(皆在 dirs.state 下,原子寫):待投影(dirty)、反向待處理對、狀態(總覽待重建)、
 //   刪除墓碑、稽核紀錄
 //
-// 【缺檔與壞檔分流】缺檔＝空帳;壞檔(JSON 解析失敗或錯形狀——逐帳驗結構)＝隔離為 <檔>.corrupt-<時戳>、經 onCorrupt 告警(日誌「關聯帳檔損壞」,
+// 【缺檔與壞檔分流】缺檔＝空帳;壞檔(JSON 解析失敗或錯形狀——逐帳驗結構)＝隔離為 <檔>.corrupt-<時戳>(同名者加序號,不覆寫前一份)、經 onCorrupt 告警(日誌「關聯帳檔損壞」,
 //   字樣只一份 ledgerCorruptTextOf,外部巡檢必看)、以空帳續跑——不可把壞檔當空帳而在下次寫入時無聲覆蓋(通用之 readJson 對缺檔與壞檔回同一
 //   fallback,故本檔自行分流)。隔離失敗不假稱成功:告警明寫「隔離失敗」(壞檔仍在原位);關鍵帳(墓碑)壞而無法隔離即拒(以空帳續行會讓已刪之筆記
 //   被重新收件)。讀取本身失敗(權限等)即拋錯:寫入大概率同樣失敗,不假裝成功。
@@ -13,7 +13,10 @@ import path from 'path'
 import isarr from 'wsemi/src/isarr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
-import { writeFileAtomic, oneline, readJsonlRows, appendJsonlRow, cmp } from '../core/capturePackage.mjs'
+import fsReadJson from 'wsemi/src/fsReadJson.mjs'
+import fsRenameFile from 'wsemi/src/fsRenameFile.mjs'
+import getErrorMessage from 'wsemi/src/getErrorMessage.mjs'
+import { writeFileAtomic, oneline, readJsonlRows, appendJsonlRow, cmp, msOfTimeTZ, uniquePathOf, absPathOf } from '../core/capturePackage.mjs'
 import { DELETION_FILES } from '../stores/deletions.mjs'
 import { CONFLICT_EVENT_FILE } from '../stores/conflictEvents.mjs'
 import { EDGE_AUDIT_FILE } from '../stores/edgeAudit.mjs'
@@ -36,6 +39,8 @@ export const LEDGER_FILES = {
 
 /**
  * 讀 JSON 帳檔並分流
+ *
+ * 檔首之 BOM 略過;拋出與回報之訊息為固定詞彙,不帶檔案內容與完整路徑。
  *
  * @param {String} file 輸入檔案路徑
  * @param {Object} [o={}] 輸入 { onCorrupt:(info)=>void, stamp:String(隔離檔名之時戳), shape:(data)=>String(結構之問題,'' 為合格;錯形狀＝壞檔),
@@ -62,22 +67,19 @@ export const LEDGER_FILES = {
  * rmSync(dir, { recursive: true, force: true })
  */
 export function loadLedgerJson(file, o = {}) {
-    let text
-    try {
-        text = fs.readFileSync(file, 'utf8')
-    }
-    catch (e) {
-        if (e.code === 'ENOENT') return null
-        throw new Error(`關聯帳檔讀取失敗（${path.basename(file)}）：${e.message}`)
-    }
-    let error = ''
-    let data = null
-    try {
-        data = JSON.parse(text)
-        error = typeof o.shape === 'function' ? String(o.shape(data) || '') : ''
-    }
-    catch (e) {
-        error = e.message
+    // 缺檔(含上層是檔案、空字串之路徑)＝空帳;讀不到即拋;讀到而不是合法 JSON＝壞檔
+    const r = fsReadJson(file)
+    if (r.state === 'missing' || file === '') return null
+    if (r.state === 'unreadable' || r.state === 'invalid') throw new Error(`關聯帳檔讀取失敗（${path.basename(file)}）：${getErrorMessage(r.error)}`)
+    let error = r.state === 'corrupt' ? getErrorMessage(r.error) : ''
+    const data = error ? null : r.success
+    if (!error && typeof o.shape === 'function') {
+        try {
+            error = String(o.shape(data) || '')
+        }
+        catch (e) {
+            error = getErrorMessage(e)
+        }
     }
     if (!error) return data
     // 唯讀讀法:不改名、不拋,只回報(純讀入口不得因讀到壞帳而修改檔案)
@@ -85,16 +87,17 @@ export function loadLedgerJson(file, o = {}) {
         if (typeof o.onCorrupt === 'function') o.onCorrupt({ file, movedTo: null, error, readOnly: true })
         return null
     }
-    // 壞檔(解析失敗或錯形狀):隔離為 .corrupt-<時戳> 並告警;隔離失敗如實告知(movedTo:null、quarantineError),關鍵帳即拒
-    const to = `${file}.corrupt-${o.stamp || Date.now()}`
+    // 壞檔(解析失敗或錯形狀):隔離為 .corrupt-<時戳>(同名者加序號,不覆寫前一份)並告警;隔離失敗如實告知(movedTo:null、quarantineError),關鍵帳即拒
     let moved = null
     let quarantineError = ''
     try {
-        fs.renameSync(file, to)
-        moved = to
+        const to = uniquePathOf(`${file}.corrupt-${o.stamp || Date.now()}`)
+        const renamed = fsRenameFile(file, to)
+        if (renamed.error) quarantineError = getErrorMessage(renamed.error)
+        else moved = to
     }
     catch (e) {
-        quarantineError = e.message
+        quarantineError = getErrorMessage(e)
     }
     if (!moved && o.critical === true) throw new Error(`關聯帳檔損壞且無法隔離（${path.basename(file)}：${error}；隔離失敗：${quarantineError}）——拒寫`)
     if (typeof o.onCorrupt === 'function') o.onCorrupt({ file, movedTo: moved, error, ...(moved ? {} : { quarantineError }) })
@@ -106,13 +109,44 @@ export function loadLedgerJson(file, o = {}) {
  *
  * @param {String} file 輸入檔案路徑
  * @param {*} data 輸入資料
+ * @param {Object} [o={}] 輸入 { pretty:Boolean(true＝縮排 2 並於檔尾換行) }
+ * @returns {undefined} 無回傳值(原子寫檔;data 為 null 即刪檔,檔本不存在亦可)
+ * @throws {Error} data 不能表為 JSON(undefined、函數、BigInt、循環參照、toJSON 拋錯)時拋出 invalid data: …(序列化所拋者為 cause),
+ *   不動既有之檔;檔刪不掉或寫不進時拋出
+ * @example
+ * const fs = process.getBuiltinModule('fs')
+ * const dir = fs.mkdtempSync('ex-')
+ * const file = `${dir}/relate-state.json`
+ * saveLedgerJson(file, { indexDirty: true })
+ * console.log(fs.readFileSync(file, 'utf8'))
+ * // => {"indexDirty":true}
+ * saveLedgerJson(file, { indexDirty: false }, { pretty: true })
+ * console.log(loadLedgerJson(file))
+ * // => { indexDirty: false }
+ * try { saveLedgerJson(file, undefined) } catch (e) { console.log(e.message) }
+ * // => invalid data: must be a JSON-serializable value
+ * saveLedgerJson(file, null)
+ * console.log(fs.existsSync(file))
+ * // => false
+ * fs.rmSync(dir, { recursive: true, force: true })
  */
-function saveLedgerJson(file, data) {
+export function saveLedgerJson(file, data, o = {}) {
     if (data === null) {
-        fs.rmSync(file, { force: true })
+        fs.rmSync(file, { force: true }) // 不存在者不拋;刪不掉者拋(當成已刪則舊帳仍在)
         return
     }
-    writeFileAtomic(file, JSON.stringify(data))
+    // 不能表為 JSON 者一律拋同一訊息:undefined、函數等序列化得 undefined(以樣板組字會寫出文字「undefined」而使該帳下次成為壞檔),
+    //   BigInt、循環參照、toJSON 拋錯者由序列化拋出(原錯誤為 cause)
+    let text
+    let cause
+    try {
+        text = JSON.stringify(data, null, o.pretty ? 2 : undefined)
+    }
+    catch (e) {
+        cause = e
+    }
+    if (text === undefined) throw new Error('invalid data: must be a JSON-serializable value', cause === undefined ? undefined : { cause })
+    writeFileAtomic(file, o.pretty ? `${text}\n` : text)
 }
 
 /**
@@ -139,6 +173,7 @@ function saveLedgerJson(file, data) {
  * rmSync(dir, { recursive: true, force: true })
  */
 export function createDirtyLedger(file, o = {}) {
+    file = absPathOf(file) // 相對者於此定案(其後之讀寫不受工作目錄切換影響)
     const raw = loadLedgerJson(file, { ...o, shape: (d) => (isobj(d) && isarr(d.ids) ? '' : '結構應為 { ids:[筆記 id] }') })
     const set = new Set(isarr(raw?.ids) ? raw.ids.filter(isestr) : [])
     const save = () => saveLedgerJson(file, set.size ? { ids: [...set].sort(cmp) } : null)
@@ -184,6 +219,7 @@ export function createDirtyLedger(file, o = {}) {
  * rmSync(dir, { recursive: true, force: true })
  */
 export function createReverseLedger(file, o = {}) {
+    file = absPathOf(file)
     const raw = loadLedgerJson(file, { ...o, shape: (d) => (isobj(d) && isarr(d.pairs) ? '' : '結構應為 { pairs:[反向待處理對] }') })
     const map = new Map()
     for (const p of isarr(raw?.pairs) ? raw.pairs : []) {
@@ -260,6 +296,7 @@ export function createReverseLedger(file, o = {}) {
  * rmSync(dir, { recursive: true, force: true })
  */
 export function createRelateState(file, o = {}) {
+    file = absPathOf(file)
     const raw = loadLedgerJson(file, { ...o, shape: (d) => (isobj(d) ? '' : '結構應為物件 { indexDirty }') })
     const st = { indexDirty: raw?.indexDirty === true }
     return {
@@ -319,9 +356,11 @@ export function indexDirtyOf(stateDir) {
  * rmSync(dir, { recursive: true, force: true })
  */
 export function createTombstones(file, o = {}) {
+    file = absPathOf(file)
     // 墓碑為關鍵帳:壞而無法隔離即拒(以空帳續行會讓已刪之筆記被重新收件)
     const raw = loadLedgerJson(file, { ...o, critical: true, shape: (d) => (isobj(d) && isobj(d.ids) ? '' : '結構應為 { ids:{ 筆記 id:時刻 } }') })
-    const ids = isobj(raw?.ids) ? { ...raw.ids } : {}
+    // 鍵為任意之筆記 id:無原型之字典(id 為 __proto__、constructor 等者照記為自有鍵)
+    const ids = Object.assign(Object.create(null), isobj(raw?.ids) ? raw.ids : {})
     const save = () => saveLedgerJson(file, Object.keys(ids).length ? { ids } : null)
     return {
         has: (id) => Object.prototype.hasOwnProperty.call(ids, id),
@@ -406,7 +445,7 @@ export function readAuditRows(file) {
  * rmSync(dir, { recursive: true, force: true })
  */
 export function recentReevalRetiredIds(file, sinceMs) {
-    return new Set(readAuditRows(file).filter((x) => x?.reason === 'reeval-retire' && isestr(x?.edge?.id) && Date.parse(x.at) >= sinceMs).map((x) => x.edge.id))
+    return new Set(readAuditRows(file).filter((x) => x?.reason === 'reeval-retire' && isestr(x?.edge?.id) && msOfTimeTZ(x.at) >= sinceMs).map((x) => x.edge.id))
 }
 
 /**
@@ -452,7 +491,8 @@ export function ledgerCorruptTextOf(info) {
  * rmSync(dir, { recursive: true, force: true })
  */
 export function openRelateLedgers(stateDir, o = {}) {
-    const f = (k) => path.join(stateDir, LEDGER_FILES[k])
+    const dir = absPathOf(stateDir)
+    const f = (k) => path.join(dir, LEDGER_FILES[k])
     const warn = typeof o?.log?.warn === 'function' ? (m) => o.log.warn(m) : null
     const onCorrupt = typeof o?.onCorrupt === 'function' ? o.onCorrupt : (warn ? (i) => warn(ledgerCorruptTextOf(i)) : undefined)
     const lo = { stamp: o?.stamp, onCorrupt }
@@ -473,4 +513,4 @@ export function openRelateLedgers(stateDir, o = {}) {
     }
 }
 
-export default { LEDGER_FILES, loadLedgerJson, createDirtyLedger, createReverseLedger, createRelateState, indexDirtyOf, createTombstones, appendAudit, readAuditRows, recentReevalRetiredIds, ledgerCorruptTextOf, openRelateLedgers }
+export default { LEDGER_FILES, loadLedgerJson, saveLedgerJson, createDirtyLedger, createReverseLedger, createRelateState, indexDirtyOf, createTombstones, appendAudit, readAuditRows, recentReevalRetiredIds, ledgerCorruptTextOf, openRelateLedgers }

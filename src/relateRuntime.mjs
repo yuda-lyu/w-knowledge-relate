@@ -21,7 +21,8 @@
 //   取其 cfg.domains 中屬本套件者:
 //     createRelateRuntime(cfg, settings, { vocab: pickRelateVocab(整份詞彙), domains: <cfg.domains 中鍵在 RELATE_DOMAIN_KEYS 者> })
 //   回傳之件與自建之件逐一對應:domains.relate ⇔ 以整份詞彙自建之 createRelateDomain 產物併入注入之 relate 者(成員同一組);folds ⇔ 抓取套件之
-//   applyConceptFold(cfg.conceptFold, 詞彙)(同一函數、同形 { fold, clueFold });啟用功能之檢核 ⇔ 功能表(RELATE_FEATURES)之單一判定。
+//   applyConceptFold(cfg.conceptFold, 詞彙)(同一函數、同形 { fold, clueFold });啟用功能之檢核 ⇔ 功能表(RELATE_FEATURES)之單一判定
+//   (生效值:設定加 opt.stageOpts 之覆寫)。
 
 import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
@@ -106,6 +107,30 @@ function domainShapeProblems(d) {
     return out
 }
 
+/** 各功能於關聯子階段之 opt 之覆寫鍵與開啟判準(功能表之 key → [opt 鍵, 判準]) */
+const FEATURE_OPT = Object.freeze({
+    reeval: ['reevalPerRun', (v) => Number(v) > 0],
+    conflictCheck: ['conflictCheck', (v) => v === true],
+    edgeReview: ['edgeReview', (v) => v === true],
+})
+
+/**
+ * 生效之功能(設定加關聯子階段選項之覆寫;啟動期檢核所用):子階段之選項給了該功能之開關(reevalPerRun／conflictCheck／edgeReview)者以其為準,
+ *   未給者依設定;子階段停用(enabled:false)者皆不生效。無效值不在此判——由子階段工廠於建構時拋其訊息
+ *
+ * @param {Object} settings 輸入解析後之設定
+ * @param {Object} [sub] 輸入關聯子階段之 opt(cfg.stageOpts.relate);非物件視為無覆寫
+ * @returns {Array} 回傳開啟之功能之鍵(依功能表之序)
+ */
+function relateFeaturesOnOf(settings, sub) {
+    const o = isobj(sub) ? sub : {}
+    if (o.enabled === false) return []
+    return RELATE_FEATURES.filter((f) => {
+        const [key, on] = FEATURE_OPT[f.key]
+        return o[key] === undefined || o[key] === null ? f.on(settings) : on(o[key])
+    }).map((f) => f.key)
+}
+
 /**
  * 組裝關聯執行期件(檔頭):建構期即驗資料、解析詞彙、設定概念鍵之折疊、建 domain 並檢核啟用之功能——設定錯誤要在啟動期爆
  *
@@ -116,10 +141,12 @@ function domainShapeProblems(d) {
  * @param {Object} [opt.prompts] 輸入提示詞覆寫 { relate?, reeval?, conflictCheck?, edgeReview? }(鍵與函數形式見 RELATE_PROMPT_SIGS;
  *   呼叫端已檢核之 cfg.prompts),作用於內建 domain
  * @param {Object} [opt.domains] 輸入交本套件之 domain 注入 { relate? }(檔頭【domain 之注入只經 opt.domains】;未給＝無注入)
+ * @param {Object} [opt.stageOpts] 輸入內建子階段之 opt(同總組裝之 cfg.stageOpts;取 relate 節之功能開關、enabled 與 domain 覆寫):啟用功能之
+ *   檢核依生效值。未給即只依設定
  * @returns {Object} 回傳 { data:{ vocab }(原給), vocab(已解析), locale(語言設定:抓取套件 resolveLocale 之產物), folds:{ fold, clueFold }, domains:{ relate }(生效之一份) }
  * @throws {Error} settings 不含 relate、cfg.lang 不合、cfg.data 形狀不合、詞彙表不合規格、cfg.conceptFold 型別不合、opt.prompts 不合(非物件、不認得之鍵、
  *   值非函數)、提示詞覆寫與注入之 domain 給在同一 domain、opt.domains 不合規格(非物件、不認得之鍵、缺成員、型別定義不合)、
- *   重評／衝突核對／既有邊覆核開啟而 domain 缺對應成員、衝突核對／既有邊覆核開啟而缺判定小組之必填席位時拋出
+ *   重評／衝突核對／既有邊覆核(依生效值:opt.stageOpts 之覆寫優先於設定)開啟而 domain 缺對應成員、衝突核對／既有邊覆核開啟而缺判定小組之必填席位時拋出
  * @example
  * need test in nodejs.
  *
@@ -153,7 +180,13 @@ export function createRelateRuntime(cfg, settings, opt = {}) {
 
     // ── 啟用之功能所需之判定小組席位與 domain 成員(功能表 RELATE_FEATURES 之單一判定;判定小組:既有邊之覆核沒有「提案席」之一票,
     //    first、second 皆須給——只有一席永遠判不成;衝突核對之新衝突以提案席為另一票,只須 first)——缺者啟動期拋錯,不等到該段第一次執行才爆 ──
-    const problems = relateFeatureProblems(settings, domains.relate, { domainLabel: 'cfg.domains.relate' })
+    //    依生效值判:子階段之選項可開關功能、停用子階段、另給 domain
+    const sub = isobj(opt.stageOpts?.relate) ? opt.stageOpts.relate : {}
+    const ownDomain = isobj(sub.domain) ? sub.domain : null
+    const problems = relateFeatureProblems(settings, ownDomain ?? domains.relate, {
+        enabled: relateFeaturesOnOf(settings, sub),
+        domainLabel: ownDomain ? 'cfg.stageOpts.relate.domain' : 'cfg.domains.relate',
+    })
     if (problems.length) throw new Error(problems.join('；'))
 
     return { data, vocab, locale, folds, domains }

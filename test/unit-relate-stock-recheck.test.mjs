@@ -8,11 +8,9 @@
 
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import { STOCK_LEDGER_FILE } from './tools/captureForTest.mjs'
-import { deepStore } from './tools/summarizeForTest.mjs'
+import { STOCK_LEDGER_FILE, deepStore } from './tools/captureForTest.mjs'
 import { tmpRoot, removeRoots } from './tools/relateTestKit.mjs'
-import { readJsonlRows } from '../src/core/capturePackage.mjs'
-import { rowKeyOf } from '../src/core/summarizePackage.mjs'
+import { readJsonlRows, rowKeyOf } from '../src/core/capturePackage.mjs'
 import { createRelateDomain } from '../src/domain/relateDomain.mjs'
 import { makeEdge } from '../src/stores/edgeStore.mjs'
 import { planEdgeStockFix, applyEdgeStockFix, readEdgeStockLedger, rollbackEdgeStockFix } from '../src/standards/stockFix.mjs'

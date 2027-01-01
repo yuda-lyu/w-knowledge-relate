@@ -11,7 +11,7 @@
 import isarr from 'wsemi/src/isarr.mjs'
 import { strictReader, boolOf } from '../core/summarizePackage.mjs'
 import { PROJECT_STAGE_OPT_KEYS } from '../core/relateOptions.mjs'
-import { defineMw, applyTaps, makeMsg, count, runChainOverMsgs, stdReport, stageFields } from '../core/capturePackage.mjs'
+import { defineMw, applyTaps, makeMsg, count, runChainOverMsgs, stdReport, stageFields, absPathOf } from '../core/capturePackage.mjs'
 import { generationMismatchOf } from '../stores/edgeStore.mjs'
 import { projectNotes } from '../stores/noteProjection.mjs'
 import { openRelateLedgers } from '../stores/relateLedgers.mjs'
@@ -42,7 +42,8 @@ import { RELATE_CTX_FLAGS } from '../logContract.mjs'
 export const mwProjectDirty = () => defineMw({
     name: 'project',
     handle: async (msg, ctx, next) => {
-        const { stores, dirs, clock } = ctx.deps
+        const { stores, clock } = ctx.deps
+        const dirs = { ...ctx.deps.dirs, state: absPathOf(ctx.deps.dirs.state) } // 投影在讀邊庫之後:相對路徑於呼叫當下定案
         const log = ctx.log
         const domain = msg.data._domain
         const ledgers = openRelateLedgers(dirs.state, { stamp: clock.stamp8(), log })

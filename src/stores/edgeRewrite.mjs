@@ -25,7 +25,7 @@ import { stampEdge, withProducedRestored } from './edgeProvenance.mjs'
  * const dir = fs.mkdtempSync('ex-')
  * const ledgers = openRelateLedgers(dir)
  * const m = new Map()
- * const relations = { get: async (id) => m.get(id) ?? null, patch: async (id, v) => { m.set(id, { ...m.get(id), ...v }) }, replace: async (r) => { m.set(r.id, r) } }
+ * const relations = { get: async (id) => m.get(id) ?? null, replace: async (r) => { m.set(r.id, r) } }
  * const cur = makeEdge({ from: 'a', to: 'b', type: '衝突或反例', reason: '甲說有效；乙說無效', nowIso: 'T1' })
  * m.set(cur.id, cur)
  * const proposal = makeEdge({ from: 'a', to: 'b', type: '互補搭配', reason: '兩者各補足對方缺少之條件', nowIso: 'T2' })

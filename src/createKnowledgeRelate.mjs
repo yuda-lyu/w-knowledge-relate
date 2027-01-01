@@ -42,6 +42,7 @@
 
 import isobj from 'wsemi/src/isobj.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
+import getErrorMessage from 'wsemi/src/getErrorMessage.mjs'
 import {
     given, normalizeWorkDir, resolveRuntime, runtimeCfgOf,
     checkKeys, resolveDirsCfg, resolveClockCfg, resolvePromptsCfg, checkDataKeys, checkStageConfig, checkOptionalCollections, resolveLmdbCfg,
@@ -168,7 +169,7 @@ export function createKnowledgeRelate(cfg = {}) {
     const prompts = resolvePromptsCfg(cfg.prompts, RELATE_PROMPT_SIGS)
     // 關聯執行期件(relateRuntime;與他總組裝同一份):資料、詞彙、概念鍵之折疊、domain(cfg.prompts 覆寫提示詞、cfg.domains 整組置換——明交
     //   opt.domains,執行期件不讀 cfg.domains)與啟用功能之檢核——設定錯誤一律於此拋
-    const rt = createRelateRuntime(cfg, settings, { prompts, domains: cfg.domains })
+    const rt = createRelateRuntime(cfg, settings, { prompts, domains: cfg.domains, stageOpts: cfg.stages ? undefined : cfg.stageOpts })
 
     // ── 其餘 cfg 鍵之形狀(先於 AI 組裝:設定形狀錯誤的訊息不該被席位檢核搶先)──
     checkStageConfig(cfg.stages, cfg.stageOpts, RELATE_TAP_STAGE_KEYS)
@@ -180,6 +181,8 @@ export function createKnowledgeRelate(cfg = {}) {
     checkAiAdapter(cfg.aiAdapter)
     // 本機網路判斷(檔頭【本機網路判斷為選用】):判準與錯誤訊息取抓取套件之 captureNetGuardOf;未給視同 null(不內建探測)
     const { isNetDown } = captureNetGuardOf(given(cfg.netGuard) ? cfg.netGuard : null, {})
+    //   isNetDown 只交內建調度層:整組置換調度層而又給判斷器者,於首輪之日誌以 info 提示一次
+    let adapterHint = given(cfg.aiAdapter) && given(cfg.netGuard) ? '同時給了 cfg.aiAdapter 與 cfg.netGuard：cfg.netGuard 只交內建調度層，注入之調度層之斷網判斷由注入方負責（建立時自給 isNetDown）' : null
 
     // ── LMDB(WOrm 內建,可注入替換;集合名可覆寫,預設即對外名——與摘要共用一庫時不必遷移)──
     const lmdb = resolveLmdbCfg(cfg.lmdb, dirs, { keys: COLLECTION_KEYS, optional })
@@ -214,8 +217,12 @@ export function createKnowledgeRelate(cfg = {}) {
      * @returns {Object} 回傳依賴物件 { stores, clock, dirs, data(安裝方原給之資料), vocab(已解析之詞彙表), locale(語言設定), settings, ai, domains(生效之一份),
      *   promptFpOf(角色 id → 16 碼指紋｜null) }
      */
-    const buildDeps = (stores) => {
-        const fp = createPromptFpCache({ onFail: (id, e) => roundLog.warn(`邊之產出鏈：角色 ${id} 之提示詞指紋算不出（${String(e?.message ?? e).slice(0, 80)}），本輪略過該欄`) })
+    const buildDeps = (stores, log) => {
+        if (adapterHint) {
+            log?.info?.(adapterHint)
+            adapterHint = null
+        }
+        const fp = createPromptFpCache({ onFail: (id, e) => roundLog.warn(`邊之產出鏈：角色 ${id} 之提示詞指紋算不出（${(getErrorMessage(e) || 'unknown error').slice(0, 80)}），本輪略過該欄`) })
         return {
             stores,
             clock,
